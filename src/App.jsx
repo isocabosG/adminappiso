@@ -2559,6 +2559,13 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
   const [traendoNac, setTraendoNac] = useState(false);
   const [busca, setBusca] = useState("");
   const [verTodos, setVerTodos] = useState(false);
+  // IMPORTADO Y NACIONAL SON DOS COSAS. [21-nov-2026]
+  //
+  // Fran: «separa lo que es importado de lo comprado nacional». No es lo mismo
+  // un costo que salio de un pedimento —FOB, fletes, IGI, agente— que uno que
+  // salio de una orden de compra aqui, y mezclarlos en una sola lista hace que
+  // no se pueda ver ni cual es cual ni cuanto se paga de mas por traerlo.
+  const [origen, setOrigen] = useState("todos"); // todos | importado | nacional
   const [sincronizando, setSincronizando] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [faltantes, setFaltantes] = useState(0);
@@ -2739,7 +2746,11 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
   const rows = todos.filter(([sku, a]) => {
     // Un SKU que solo se compra nacional tambien tiene costo medido aqui: antes
     // el filtro «solo importacion» lo escondia para siempre. [21-nov-2026]
-    if (!verTodos && !esDeApp(a) && !(comprasNac[sku]?.length)) return false;
+    const impo = (a.historia?.length || 0) > 0;
+    const naci = (comprasNac[sku]?.length || 0) > 0;
+    if (origen === "importado" && !impo) return false;
+    if (origen === "nacional" && !naci) return false;
+    if (!verTodos && !esDeApp(a) && !naci) return false;
     if (!q) return true;
     return sku.toLowerCase().includes(q) || (a.descripcion || "").toLowerCase().includes(q);
   });
@@ -2863,6 +2874,12 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
           className={`px-3 py-2 text-xs font-medium rounded border ${verTodos ? "bg-emerald-700 text-white border-stone-900" : "bg-white text-stone-600 border-stone-300"}`}>
           {verTodos ? "Viendo todos" : "Solo costeados aquí"}
         </button>
+        <div className="flex rounded border border-stone-300 overflow-hidden">
+          {[["todos", "Todos"], ["importado", "Importados"], ["nacional", "Nacionales"]].map(([k, t]) => (
+            <button key={k} onClick={() => setOrigen(k)}
+              className={`px-3 py-2 text-xs font-medium ${origen === k ? "bg-stone-800 text-white" : "bg-white text-stone-600 hover:bg-stone-50"}`}>{t}</button>
+          ))}
+        </div>
         {rows.length > 200 && <span className="text-[11px] font-mono text-stone-500 w-full">Mostrando 200 de {rows.length} — usa el buscador para filtrar.</span>}
       </div>
 
@@ -2874,7 +2891,11 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
               <th className="text-left px-3 py-2">Artículo</th>
               <th className="text-right px-3 py-2">Exist.</th>
               <th className="text-right px-3 py-2 bg-teal-50">Promedio (Zoho)</th>
-              <th className="text-right px-3 py-2">Última import.</th>
+              <th className="text-left px-3 py-2">Origen</th>
+              <th className="text-right px-3 py-2">Import. · última</th>
+              <th className="text-right px-3 py-2 text-stone-400">anterior</th>
+              <th className="text-right px-3 py-2">Nacional · última</th>
+              <th className="text-right px-3 py-2 text-stone-400">anterior</th>
               <th className="text-right px-3 py-2 bg-amber-50">Nuevo promedio</th>
               <th className="text-right px-3 py-2">Δ</th>
               <th className="px-3 py-2"></th>
@@ -2882,7 +2903,7 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
           </thead>
           <tbody>
             {rows.length === 0 && (
-              <tr><td colSpan={8} className="px-3 py-8 text-center text-sm text-stone-500">
+              <tr><td colSpan={12} className="px-3 py-8 text-center text-sm text-stone-500">
                 {verTodos ? "Ningún artículo coincide con la búsqueda." : "Aún no has costeado artículos por la app. Activa \"Solo importación → Viendo todos\" para ver el catálogo completo."}
               </td></tr>
             )}
@@ -2890,7 +2911,17 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
               const pend = a.promedioPendiente != null;
               const delta = pend ? a.promedioPendiente - a.costoVigente : 0;
               const open = abierto === sku;
-              const ult = a.historia?.length ? a.historia[a.historia.length - 1] : null;
+              // LAS ANTERIORES, SIN TENER QUE ABRIR CADA RENGLON. [21-nov-2026]
+              // Fran: «agrega columnas para ver las anteriores». Un costo solo
+              // dice algo contra el de antes: 2,441 no es caro ni barato hasta
+              // que se ve que el anterior fue 2,071.
+              const hist = a.historia || [];
+              const ult = hist.length ? hist[hist.length - 1] : null;
+              const penult = hist.length > 1 ? hist[hist.length - 2] : null;
+              const nacLista = comprasNac[sku] || [];          // ya viene de la mas nueva a la mas vieja
+              const nacUlt = nacLista[0] || null;
+              const nacPrev = nacLista[1] || null;
+              const esImp = hist.length > 0, esNac = nacLista.length > 0;
               return (
                 <Fragment key={sku}>
                   <tr className={`border-b border-stone-100 ${pend ? "bg-amber-50/40" : ""}`}>
@@ -2898,7 +2929,24 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
                     <td className="px-3 py-2 text-stone-600 text-xs">{a.descripcion}</td>
                     <td className="px-3 py-2 text-right font-mono text-xs">{a.existencia ?? "—"}</td>
                     <td className="px-3 py-2 text-right font-mono bg-teal-50/50 font-semibold">${mx(a.costoVigente)}</td>
-                    <td className="px-3 py-2 text-right font-mono text-xs text-stone-500">{ult ? `$${mx(ult.unitCost)}` : "—"}</td>
+                    <td className="px-3 py-2">
+                      {esImp && <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-100 text-sky-800">Importado</span>}
+                      {esImp && esNac && <span className="text-[10px] text-stone-400 mx-1">+</span>}
+                      {esNac && <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-100 text-emerald-800">Nacional</span>}
+                      {!esImp && !esNac && <span className="text-[10px] text-stone-400">—</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs" title={ult ? `${ult.fecha} · ped. ${ult.pedimento}` : ""}>
+                      {ult ? <>${mx(ult.unitCost)}<span className="block text-[10px] text-stone-400">{ult.fecha}</span></> : <span className="text-stone-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs text-stone-400" title={penult ? `${penult.fecha} · ped. ${penult.pedimento}` : ""}>
+                      {penult ? <>${mx(penult.unitCost)}<span className="block text-[10px]">{penult.fecha}</span></> : <span className="text-stone-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs" title={nacUlt ? `${nacUlt.fecha || ""} · ${nacUlt.po} · ${nacUlt.prov || ""}` : ""}>
+                      {nacUlt ? <>${mx(nacUlt.u)}<span className="block text-[10px] text-stone-400">{nacUlt.f}</span></> : <span className="text-stone-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs text-stone-400" title={nacPrev ? `${nacPrev.f} · ${nacPrev.po} · ${nacPrev.prov || ""}` : ""}>
+                      {nacPrev ? <>${mx(nacPrev.u)}<span className="block text-[10px]">{nacPrev.f}</span></> : <span className="text-stone-300">—</span>}
+                    </td>
                     <td className="px-3 py-2 text-right font-mono bg-amber-50/60 font-semibold text-amber-800">{pend ? `$${mx(a.promedioPendiente)}` : "—"}</td>
                     <td className={`px-3 py-2 text-right font-mono text-xs ${delta > 0 ? "text-red-600" : delta < 0 ? "text-teal-700" : "text-stone-400"}`}>
                       {pend ? `${delta > 0 ? "+" : ""}${(delta / a.costoVigente * 100).toFixed(1)}%` : ""}
@@ -2910,7 +2958,7 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
                   </tr>
                   {open && (
                     <tr className="bg-stone-50/60">
-                      <td colSpan={8} className="px-3 py-3">
+                      <td colSpan={12} className="px-3 py-3">
                         <p className="text-[10px] uppercase tracking-widest text-stone-500 mb-2">Histórico de importaciones · {sku}</p>
                         {a.historia?.length ? (
                           <table className="w-full text-xs font-mono">
@@ -2949,17 +2997,26 @@ function Articulos({ catalogo, saveCatalogo, setAviso }) {
                                 </p>
                               )}
                               <table className="w-full text-xs font-mono">
-                                <thead><tr className="text-[10px] text-stone-400 uppercase"><th className="text-left py-1">Fecha</th><th className="text-left">OC</th><th className="text-left font-sans">Proveedor</th><th className="text-right">Cant.</th><th className="text-right">Precio</th></tr></thead>
+                                <thead><tr className="text-[10px] text-stone-400 uppercase"><th className="text-left py-1">Fecha</th><th className="text-left">OC</th><th className="text-left font-sans">Proveedor</th><th className="text-right">Cant.</th><th className="text-right">Precio</th><th className="text-right">vs. anterior</th></tr></thead>
                                 <tbody>
-                                  {lista.map((cn, i) => (
+                                  {lista.map((cn, i) => {
+                                    // La lista viene de la mas nueva a la mas vieja, asi que la
+                                    // compra anterior en el tiempo es la de ABAJO.
+                                    const antes = lista[i + 1];
+                                    const d = antes && +antes.u ? ((+cn.u || 0) - (+antes.u || 0)) / (+antes.u || 1) : null;
+                                    return (
                                     <tr key={i} className="border-t border-stone-200">
                                       <td className="py-1">{cn.f}</td>
                                       <td>{cn.po}</td>
                                       <td className="font-sans text-stone-500 truncate max-w-[14rem]">{cn.prov}</td>
                                       <td className="text-right">{mx0(cn.q)} {cn.un || "pz"}</td>
                                       <td className="text-right font-semibold">${mx(cn.u)}</td>
+                                      <td className={`text-right ${d == null ? "text-stone-300" : Math.abs(d) > 0.15 ? "text-red-600 font-semibold" : "text-stone-400"}`}>
+                                        {d == null ? "—" : `${d > 0 ? "+" : ""}${(d * 100).toFixed(1)}%`}
+                                      </td>
                                     </tr>
-                                  ))}
+                                    );
+                                  })}
                                 </tbody>
                               </table>
                             </div>
