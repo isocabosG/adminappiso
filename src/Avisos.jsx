@@ -203,15 +203,27 @@ export default function Avisos({ setAviso }) {
                     ? <>último envío {cuando}{ult.app ? ` · ${ult.app}` : ""}</>
                     : <span className="text-stone-300">sin envíos registrados</span>}
                 </span>
+                {/* VER EL CORREO VA AQUÍ, NO DENTRO DE EDITAR.  [17-dic-2026]
+                    Lo había metido en el panel, que es justo donde Fran no lo
+                    encontró: «tampoco veo la previa». Es lo que más se va a
+                    usar de esta pantalla —saber qué dice un aviso— y no puede
+                    costar dos clics ni parecer parte de editar. */}
+                <button disabled={ocupado === "previa:" + ev}
+                  onClick={() => verCorreo(ev, meta?.manual ? meta.formato : null)}
+                  className="text-[11px] px-2 py-0.5 border border-stone-300 rounded hover:bg-stone-50 disabled:opacity-30">
+                  {ocupado === "previa:" + ev ? "…" : "Ver el correo"}
+                </button>
                 <button onClick={() => { setAbierto(edit ? null : ev); setDesc({ ...desc, [ev]: meta?.descripcion || "" }); }}
                   className="text-[11px] px-2 py-0.5 border border-stone-300 rounded hover:bg-stone-50">
                   {edit ? "Cerrar" : "Editar"}
                 </button>
               </div>
 
-              {meta?.descripcion && !edit && (
-                <p className="text-[11px] text-stone-500 mt-1">{meta.descripcion}</p>
-              )}
+              {meta?.descripcion
+                ? <p className="text-[11px] text-stone-600 mt-1">{meta.descripcion}</p>
+                : <p className="text-[11px] text-stone-400 mt-1 italic">
+                    Sin descripción. Mira el correo, o escríbele una en Editar.
+                  </p>}
 
               <div className="flex gap-1.5 flex-wrap mt-2">
                 {lista.map((f) => {
@@ -219,18 +231,31 @@ export default function Avisos({ setAviso }) {
                   const tapado = bloqueados.get(f.email.toLowerCase());
                   return (
                     <span key={f.id} className="inline-flex items-center gap-1">
+                      {/* APAGADO SE VE PRESENTE, NO BORRADO.  [17-dic-2026]
+                          Estaba en gris y TACHADO, y tachado se lee como «ya
+                          no está»: Fran apagó uno y creyó que lo había
+                          eliminado. El renglón sigue ahí, con su nota, y se
+                          vuelve a prender de un clic — así que tiene que
+                          verse así. El correo se lee igual en los dos
+                          estados; lo que cambia es el foco y la palabra. */}
                       <button disabled={esperando}
                         title={f.activo
-                          ? `Recibe este aviso. Clic para apagarlo.${f.nota ? "\n" + f.nota : ""}`
-                          : `Apagado. Clic para prenderlo.${f.nota ? "\n" + f.nota : ""}`}
+                          ? `Recibe este aviso. Clic para apagarlo — no se borra.${f.nota ? "\n" + f.nota : ""}`
+                          : `Apagado: sigue en la lista pero no recibe. Clic para prenderlo.${f.nota ? "\n" + f.nota : ""}`}
                         onClick={() => hacer(
                           { accion: "activo", id: f.id, activo: !f.activo },
                           `${f.email} ${f.activo ? "ya no recibe" : "vuelve a recibir"} «${ev}».`, f.id)}
-                        className={`font-mono rounded-full border px-2 py-0.5 text-[11px] disabled:opacity-40 ${
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] disabled:opacity-40 ${
                           f.activo
                             ? "bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100"
-                            : "bg-stone-100 border-stone-300 text-stone-400 line-through hover:bg-stone-200"}`}>
-                        {esperando ? "…" : f.email}
+                            : "bg-white border-stone-300 border-dashed text-stone-600 hover:bg-stone-50"}`}>
+                        <span className={f.activo ? "text-emerald-600" : "text-stone-300"}>
+                          {f.activo ? "●" : "○"}
+                        </span>
+                        <span className="font-mono">{esperando ? "…" : f.email}</span>
+                        {!f.activo && (
+                          <span className="text-[9px] uppercase tracking-wider text-stone-400">apagado</span>
+                        )}
                       </button>
                       {tapado && (
                         <span title={`Bloqueado: no recibe ningún correo. ${tapado || ""}`}
@@ -250,7 +275,7 @@ export default function Avisos({ setAviso }) {
                 <div className="mt-3 pt-3 border-t border-stone-200 space-y-3">
                   <div>
                     <label className="text-[10px] uppercase tracking-widest text-stone-400">
-                      Qué es este aviso
+                      Cambiar la descripción
                     </label>
                     <textarea rows={2} value={desc[ev] ?? ""} placeholder="Para qué sirve y cuándo sale. Lo lee quien venga después de ti."
                       onChange={(e) => setDesc({ ...desc, [ev]: e.target.value })}
@@ -262,11 +287,6 @@ export default function Avisos({ setAviso }) {
                           "Descripción guardada.", "desc:" + ev)}
                         className="px-2.5 py-1 bg-emerald-700 text-white text-[11px] rounded hover:bg-emerald-800 disabled:opacity-30">
                         Guardar
-                      </button>
-                      <button disabled={ocupado === "previa:" + ev}
-                        onClick={() => verCorreo(ev, meta?.manual ? meta.formato : null)}
-                        className="px-2.5 py-1 border border-stone-300 text-[11px] rounded hover:bg-stone-50 disabled:opacity-30">
-                        {ocupado === "previa:" + ev ? "…" : "Ver el correo"}
                       </button>
                     </div>
                   </div>
