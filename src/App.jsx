@@ -59,6 +59,47 @@ const RELEASE = "CARGAR CONCENTRADO 1";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const mx = (n) => (isFinite(n) ? n.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—");
 const mx0 = (n) => (isFinite(n) ? n.toLocaleString("es-MX", { maximumFractionDigits: 0 }) : "—");
+
+/* ── CONTRATOS SEPARADOS USD + MXN ─────────────────────────────── [17-dic-2026]
+   Fran: «hay proyectos como todos los de Chileno GV que se contrataron una parte, los
+   equipos, en USD, y otra parte, la mano de obra, en pesos». Medido en Zoho con la
+   SO-01107 (CHILENO GV 7A): la OV es de 196,360 USD y su unica factura de 169,770 USD;
+   los pagos de la mano de obra entran en PESOS a BBVA Pesos y Zoho los aplica a esa misma
+   factura convertidos al tipo de cambio del dia (281,006 MXN quedaron como 14,216 USD).
+   Asi el contrato en pesos se mide en dolares y la app lo daba por 98% cobrado.
+   Con `contratoSep.on` en los datos del proyecto cada moneda se mide contra SU contrato:
+     · cobrado USD = pagos de Zoho depositados en cuentas de DOLARES (su monto en USD)
+                     + pagos a mano marcados USD
+     · cobrado MXN = pagos de Zoho depositados en cuentas de PESOS (su bcy_amount, el
+                     monto en pesos que de verdad entro) + pagos a mano marcados MXN
+   La cuenta se reconoce por el NOMBRE («BBVA Dólares» / «BBVA Pesos»). Para filtros y
+   totales se combina en USD al tipo de cambio del dia (decision de Fran); la ficha
+   ensena cada moneda aparte. Los contratos se capturan CON IVA, igual que el contratado. */
+const ctaMonedaDe = (r) => (/d[oó]lar|usd/i.test(r?.cuenta || "") ? "USD"
+  : /peso|mxn/i.test(r?.cuenta || "") ? "MXN" : (r?.cur === "MXN" ? "MXN" : "USD"));
+function contratoSeparado(datos, pagosOV, tc) {
+  const cs = datos?.contratoSep;
+  if (!cs?.on) return null;
+  const cUSD = +cs.usd || 0, cMXN = +cs.mxn || 0;
+  let zUSD = 0, zMXN = 0, sinPesos = 0;
+  for (const r of (pagosOV?.lista || [])) {
+    const m = +r.monto || 0;
+    if (r.cur === "MXN") { zMXN += m; continue; }                     // pago a factura en pesos
+    if (ctaMonedaDe(r) === "MXN") {
+      if (+r.bcy > 0) zMXN += +r.bcy;                                  // lo que entro en pesos
+      else { sinPesos++; zMXN += tc > 0 ? m * tc : 0; }                // cache viejo sin bcy
+    } else zUSD += m;
+  }
+  let mUSD = 0, mMXN = 0;
+  for (const p of (datos?.pagos || [])) { const m = +p.monto || 0; if (p.moneda === "MXN") mMXN += m; else mUSD += m; }
+  const cobUSD = zUSD + mUSD, cobMXN = zMXN + mMXN;
+  const saldoUSD = Math.max(0, cUSD - cobUSD), saldoMXN = Math.max(0, cMXN - cobMXN);
+  const eq = (mxn) => (tc > 0 ? mxn / tc : 0);
+  const totalEq = cUSD + eq(cMXN), saldoEq = saldoUSD + eq(saldoMXN);
+  const cobEq = Math.max(0, totalEq - saldoEq);
+  const pct = totalEq > 0 ? (saldoEq <= 0.5 ? 100 : Math.max(0, Math.min(99, Math.floor((cobEq / totalEq) * 100)))) : null;
+  return { cUSD, cMXN, zUSD, zMXN, mUSD, mMXN, cobUSD, cobMXN, saldoUSD, saldoMXN, totalEq, saldoEq, cobEq, pct, sinPesos, sinTc: !(tc > 0) };
+}
 /* ---------------------------------------------------------------------------
    HOY, DONDE ESTÁ LA GENTE — NO EN UTC  [7-nov-2026]
 
@@ -3176,6 +3217,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
         const cur = Math.abs((+p.bcy_amount || 0) - monto) < 0.01 ? "MXN" : "USD";
         const reg = {
           num: p.payment_number || "", fecha: p.date || "", monto, cur,
+          bcy: +p.bcy_amount || 0,   // [17-dic] el monto en PESOS: contratos separados lo necesita
           modo: p.payment_mode || "", cuenta: p.account_name || "", cliente: p.customer_name || "",
         };
         const nums = String(p.invoice_numbers || "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -3402,7 +3444,8 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
 
   if (modo.startsWith("so:")) {
     const soSel = (sos || []).find((x) => String(x.salesorder_id) === String(modo.slice(3))) || null;
-    return <ProyectoDetalle {...{ soId: modo.slice(3), proyData, saveProyData, setAviso, onBack: () => setModo("lista"), catalogo, feedProy: feedDe(soSel), feedErr, feedHitos, rol, puedeAjustar }} />;
+    return <ProyectoDetalle {...{ soId: modo.slice(3), proyData, saveProyData, setAviso, onBack: () => setModo("lista"), catalogo, feedProy: feedDe(soSel), feedErr, feedHitos, rol, puedeAjustar,
+      pagosOV: soSel ? pagos[soSel.salesorder_number] : null, tcFix }} />;
   }
 
   const q = busca.trim().toLowerCase();
@@ -3490,7 +3533,10 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   };
   // Moneda en la que se reporta el proyecto: la de sus facturas si las hay,
   // porque son el documento con el que se cobra; si no, la de la OV.
-  const curOf = (s) => { const f = facOf(s); return f ? f.cur : String(s.currency_code || "MXN").toUpperCase(); };
+  // [17-dic-2026] Contratos separados USD + MXN: ver contratoSeparado(). Se lee tcFix y no `tc`
+  // porque `tc` se declara mas abajo y estas funciones se llaman antes.
+  const sepDe = (s) => contratoSeparado(proyData[s.salesorder_id], pagos[s.salesorder_number], +tcFix || 0);
+  const curOf = (s) => { if (sepDe(s)) return "USD"; const f = facOf(s); return f ? f.cur : String(s.currency_code || "MXN").toUpperCase(); };
   // Postventa: el cliente literal "POSTVENTA" cubre 121 de 123 casos; los otros
   // dos se le facturaron al cliente real pero traen POSTVENTA en el nombre.
   const esPostventa = (s) => {
@@ -3501,6 +3547,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   // "est" del calculo viejo. Sirve para decirlo en pantalla en vez de esconderlo.
   const contratadoDe = (s) => (contratados[s.salesorder_number] !== undefined ? "fn" : "est");
   const totDoc = (s) => {                                                        // contratado (moneda de la OV)
+    const sp = sepDe(s); if (sp) return sp.totalEq;                              // [17-dic] USD + MXN al TC del dia
     const c = contratados[s.salesorder_number];
     if (c !== undefined) return c;
     return (+s.total || 0) * ivaF(s);
@@ -3641,6 +3688,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   // propios), por eso se suma derecho, pero es lo primero que hay que mirar si
   // alguna vez el cobrado sale de mas.
   const cobradoDe = (s) => {
+    const sp = sepDe(s); if (sp) return sp.cobEq;
     const f = facOf(s);
     return (f ? Math.max(0, (+f.total || 0) - (+f.balance || 0)) : 0) + manualOf(s);
   };
@@ -3659,6 +3707,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   // bloque mandaria a cobranza a perseguir dinero que ya entro.
   const vsContrato = (s) => !!proyData[s.salesorder_id]?.medirVsContrato;
   const balNeto = (s) => {
+    const sp = sepDe(s); if (sp) return sp.saldoEq;
     if (vsContrato(s)) return Math.max(0, totDoc(s) - cobradoDe(s));
     const f = facOf(s);
     return f ? Math.max(0, balDoc(s)) : Math.max(0, balDoc(s) - manualOf(s));
@@ -3785,7 +3834,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
           s, saldo, cur: curOf(s), total: totDoc(s), pct: pctPagado(s),
           fdoc: fact[s.salesorder_number]?.fdoc || null,
           venc: fact[s.salesorder_number]?.venc || null,
-          conFactura: !!f, pv: esPostventa(s),
+          conFactura: !!f, pv: esPostventa(s), sep: sepDe(s),
           // Si esta facturada lo dice ZOHO, no la busqueda de facturas. `facOf`
           // cruza por reference_number y falla callado cuando la factura no lo
           // trae; `invoiced_status` es el campo de la orden y no se equivoca.
@@ -3998,6 +4047,8 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
                   <td className="px-3 py-2">
                     <span className="font-mono text-xs font-semibold">{d.s.salesorder_number}</span>
                     {d.pv && <span className="ml-1 text-[9px] px-1 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold">POSTVENTA</span>}
+                    {d.sep && <span className="ml-1 text-[9px] px-1 py-0.5 rounded bg-indigo-100 text-indigo-800 font-semibold"
+                      title={`USD: por cobrar $${mx0(d.sep.saldoUSD)} · MXN: por cobrar $${mx0(d.sep.saldoMXN)}`}>USD+MXN</span>}
                     {/* Lo que no se facturo no se puede cobrar, y era lo unico
                         que esta tabla no decia: la antiguedad salia "sin
                         factura" en gris, que se lee como dato faltante y no
@@ -4527,7 +4578,7 @@ function FilaMaterial({ m, projectId, onGuardado }) {
   );
 }
 
-function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catalogo, feedProy, feedErr, feedHitos, rol, puedeAjustar }) {
+function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catalogo, feedProy, feedErr, feedHitos, rol, puedeAjustar, pagosOV, tcFix }) {
   // Cobranza ve las secciones 1 a 3 — contratado, pagos y el reporte de estado
   // de cuenta. La 4 (materiales por hito) y la 5 (control presupuestal) traen
   // costo, utilidad y margen: no se pintan.
@@ -4537,7 +4588,7 @@ function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catal
   const [so, setSo] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [lang, setLang] = useState("en");
-  const [nuevoPago, setNuevoPago] = useState({ fecha: hoy(), monto: "", forma: "Transferencia", ref: "" });
+  const [nuevoPago, setNuevoPago] = useState({ fecha: hoy(), monto: "", forma: "Transferencia", ref: "", moneda: "USD" });
   const [nuevoCosto, setNuevoCosto] = useState({ fecha: hoy(), tipo: "Flete", concepto: "", monto: "" });
   const [verEntrega, setVerEntrega] = useState(false);
   // Ajuste por cierre de proyecto. `recarga` vuelve a leer la OV de Zoho
@@ -4635,7 +4686,10 @@ function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catal
   const baseAuto = cerrado ? (+so.sub_total || 0) : (inst ? (+inst.item_total || 0) : (+so.sub_total || 0));
   const contratadoBase = manual ? +datos.contratado : baseAuto;
   // Total con IVA: si el usuario capturó monto, +16%. Si es cerrado sin captura, el total EXACTO de la OV (Zoho).
-  const conIva = manual ? contratadoBase * 1.16 : (cerrado ? (+so.total || baseAuto * 1.16) : contratadoBase * 1.16);
+  const conIva0 = manual ? contratadoBase * 1.16 : (cerrado ? (+so.total || baseAuto * 1.16) : contratadoBase * 1.16);
+  // [17-dic-2026] Contratos separados: el contratado es USD + MXN al TC del dia. Ver contratoSeparado().
+  const sep = contratoSeparado(datos, pagosOV, +tcFix || 0);
+  const conIva = sep ? sep.totalEq : conIva0;
   // Cotejo contra el valor de contrato/cotización que capture el usuario
   const contratoRef = datos.contratoRef != null && datos.contratoRef !== "" ? +datos.contratoRef : null;
   const cotejoDiff = contratoRef != null ? conIva - contratoRef : null;
@@ -4660,14 +4714,14 @@ function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catal
   // deriva de las facturas -lo facturado menos lo que sigue debiendose- mas lo
   // capturado a mano, que es lo mismo que hace cobradoDe() en la lista.
   const vsContrato = !!datos.medirVsContrato;
-  const cobradoVsContrato = hayFactura
+  const cobradoVsContrato = sep ? sep.cobEq : hayFactura
     ? Math.max(0, facturado - saldoFact) + pagosManual.reduce((a, b) => a + b.monto, 0)
     : totalPagado;
   // El estado de cuenta tiene que ir con el contrato tambien: si se cobra sobre
   // 228,675, mostrar 172,524.24 como monto dejaria un documento que no cuadra
   // solo (facturado = pagado y aun asi hay saldo).
-  const montoConIva = (vsContrato || !hayFactura) ? conIva : facturado;
-  const porPagar = vsContrato
+  const montoConIva = (sep || vsContrato || !hayFactura) ? conIva : facturado;
+  const porPagar = sep ? sep.saldoEq : vsContrato
     ? Math.max(0, conIva - cobradoVsContrato)
     : (hayFactura ? saldoFact : (conIva - totalPagado));
   const difFacturaContrato = hayFactura ? facturado - conIva : 0;   // diferencia factura vs OV (informativa)
@@ -5107,6 +5161,35 @@ ${porPagar >= 0
             </span>
           </label>
         </div>
+        {/* [17-dic-2026] Contratos separados USD + MXN */}
+        <div className="px-4 pb-3">
+          <label className="inline-flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" className="mt-0.5" checked={!!datos.contratoSep?.on}
+                   onChange={(e) => setDatos({ contratoSep: { ...(datos.contratoSep || {}), on: e.target.checked } })} />
+            <span className="text-[11px] text-stone-600 leading-snug">
+              <b>Contratos separados: una parte en USD y otra en MXN.</b> Por ejemplo equipos en dólares y mano de obra
+              en pesos (Chileno GV). Cada moneda se mide contra su contrato: los pagos que entraron a cuentas en
+              pesos cuentan como pesos, aunque Zoho los haya aplicado a la factura en dólares.
+            </span>
+          </label>
+          {datos.contratoSep?.on && (
+            <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+              <Field l="Contrato USD (con IVA)"><input type="number" step="0.01" className={inp + " font-mono"} placeholder="equipos"
+                value={datos.contratoSep?.usd ?? ""} onChange={(e) => setDatos({ contratoSep: { ...datos.contratoSep, usd: e.target.value === "" ? "" : +e.target.value } })} /></Field>
+              <Field l="Contrato MXN (con IVA)"><input type="number" step="0.01" className={inp + " font-mono"} placeholder="mano de obra"
+                value={datos.contratoSep?.mxn ?? ""} onChange={(e) => setDatos({ contratoSep: { ...datos.contratoSep, mxn: e.target.value === "" ? "" : +e.target.value } })} /></Field>
+              {sep && (
+                <div className="md:col-span-2 text-[11px] font-mono leading-relaxed">
+                  <div>USD · contratado ${mx0(sep.cUSD)} · cobrado ${mx0(sep.cobUSD)} · <b className={sep.saldoUSD > 0.5 ? "text-amber-700" : "text-emerald-700"}>por cobrar ${mx0(sep.saldoUSD)}</b></div>
+                  <div>MXN · contratado ${mx0(sep.cMXN)} · cobrado ${mx0(sep.cobMXN)} · <b className={sep.saldoMXN > 0.5 ? "text-amber-700" : "text-emerald-700"}>por cobrar ${mx0(sep.saldoMXN)}</b></div>
+                  <div className="text-stone-400">Combinado al TC {(+tcFix || 0).toFixed(2)}: ${mx0(sep.totalEq)} USD · {sep.pct == null ? "—" : sep.pct + "%"} pagado</div>
+                  {sep.sinTc && <div className="text-red-700">Sin tipo de cambio del día: la parte en pesos no entra al combinado.</div>}
+                  {sep.sinPesos > 0 && <div className="text-amber-700">{sep.sinPesos} pago(s) en pesos vienen sin su monto en pesos: dale «Refrescar de Zoho» en Proyectos.</div>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
         <p className="px-4 pb-3 text-[11px] text-stone-400">{cerrado ? "Proyecto cerrado: se usa el total de la orden de venta (Innobyte lo ajusta al cerrar para que la OV = lo contratado)." : "Proyecto abierto: se usa el renglón \"Suministro e instalación\". Ajústalo si tu contrato dice otra cosa."} Puedes sobrescribir el monto sin IVA cuando lo necesites.</p>
       </Section>
 
@@ -5272,6 +5355,10 @@ ${porPagar >= 0
           <div><Lbl>Monto</Lbl><input type="number" step="0.01" className={inp + " font-mono"} value={nuevoPago.monto} onChange={(e) => setNuevoPago({ ...nuevoPago, monto: e.target.value })} /></div>
           <div><Lbl>Forma</Lbl><input className={inp} value={nuevoPago.forma} onChange={(e) => setNuevoPago({ ...nuevoPago, forma: e.target.value })} /></div>
           <div><Lbl>Referencia</Lbl><input className={inp} value={nuevoPago.ref} onChange={(e) => setNuevoPago({ ...nuevoPago, ref: e.target.value })} /></div>
+          {datos.contratoSep?.on && (
+            <div><Lbl>Moneda</Lbl><select className={inp} value={nuevoPago.moneda || "USD"} onChange={(e) => setNuevoPago({ ...nuevoPago, moneda: e.target.value })}>
+              <option value="USD">USD</option><option value="MXN">MXN</option></select></div>
+          )}
           <button onClick={agregarPago} className="px-3 py-2 bg-teal-700 text-white text-xs font-medium rounded hover:bg-teal-800">+ Agregar pago</button>
         </div>
         <p className="px-3 pb-3 text-[10px] text-stone-400">Los pagos "Zoho" se leen de la orden de venta; los "Manual" los agregas tú y se guardan en la app.</p>
