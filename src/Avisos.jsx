@@ -50,19 +50,67 @@ const fecha = (iso) => {
     + " " + d.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
 };
 
-/* Datos de muestra para la vista previa.
-   Las plantillas propias los ignoran —pintan su marco vacío, que es justo lo
-   que se viene a ver— y las genéricas los usan para tener algo que enseñar.
-   Sin esto, `send-mail` revienta con «reporte_vacio» y la previa se ve rota
-   cuando en realidad el aviso está bien. */
-const MUESTRA = (ev) => ({
-  titulo: ev,
-  subtitulo: "vista previa",
-  secciones: [{
-    titulo: "Así se arma",
-    filas: [["Los renglones", "los llena la app en el momento de mandarlo"]],
-  }],
-});
+/*
+ * DATOS DE EJEMPLO PARA LA VISTA PREVIA.
+ *
+ * La primera versión mandaba un cascarón y la mitad de los avisos contestaba
+ * «reporte_vacio: no hay hitos por pedir». Eso es correcto AL MANDAR —un
+ * correo diario que dice «sin novedades» hace que en tres semanas nadie los
+ * abra— pero al previsualizar es un error de la previa, no del aviso: parecía
+ * roto algo que está bien.
+ *
+ * Es UN solo objeto con la unión de los campos que usan las plantillas. Cada
+ * una toma lo suyo e ignora el resto, así que no hay que mantener dieciocho
+ * muestras. Los nombres salen de leer `send-mail`, no de suponer.
+ */
+const MUESTRA = (ev) => {
+  const base = {
+    titulo: "Ejemplo · " + ev,
+    subtitulo: "vista previa con datos inventados",
+    nota: "Datos de ejemplo. Los de verdad los pone la app en el momento de mandarlo.",
+    secciones: [{ titulo: "Una sección", filas: [["Un concepto", "su valor"], ["Otro concepto", "otro valor"]] }],
+
+    proyecto: "CASA DE EJEMPLO", cliente: "Cliente de Ejemplo",
+    ov: "SO-00000", so_number: "SO-00000", short_code: "SO-00000",
+    folio: "REQ-SO-00000-H1-1", monto: 100000, moneda: "USD",
+    tipo: "Fotovoltaico con respaldo", tipo_proyecto: "Instalación",
+    vendedor: "Vendedor de Ejemplo", etapa: "Cerrada ganada",
+    responsable: "Responsable de Ejemplo", quien: "Quien lo mandó",
+    solicito: "Quien lo pidió", reporto: "Quien reportó",
+    fecha: "2026-12-17", fecha_inicio: "2026-12-17",
+    enlace: "https://is-pmt.vercel.app",
+
+    partidas: [
+      { material: "PANEL SOLAR 580W", sku: "PAN580", cantidad: 12, unidad: "Pieza", pedido: 12, entregado: 12, zoho: 12 },
+      { material: "CABLE FOTOVOLTAICO 6 MM", sku: "CAB6MM", cantidad: 100, unidad: "Metro", pedido: 100, entregado: 80, zoho: 80 },
+    ],
+    paquete: "PAQ-00000", envio: "ENV-00000",
+
+    hitos: [{ proyecto: "CASA DE EJEMPLO", ov: "SO-00000", hito: "Estructura",
+              partidas: 8, pedir_antes_de: "2026-12-24", dias: -3, estado: "Vencido" }],
+    total: 1, vencidos: 1,
+
+    sitio: "Sitio de Ejemplo", prioridad: "alta", tecnico: "Técnico de Ejemplo",
+    reportado_por: "Cliente de Ejemplo", resolucion: "Se cambió el inversor.",
+    entregables: ["Solar layout", "Diagrama unifilar"],
+    sitios: [{ sitio: "Sitio de Ejemplo", cliente: "Cliente de Ejemplo", dias: 120 }],
+    visitas: [{ sitio: "Sitio de Ejemplo", tecnico: "Técnico de Ejemplo" }],
+    reportes: [{ proyecto: "CASA DE EJEMPLO", quien: "Cuadrilla 1" }],
+  };
+
+  /* `dias` significa dos cosas distintas según la plantilla: un NÚMERO de días
+     en «ingeniería terminada» y el ARREGLO de días de la rejilla semanal. No
+     se puede mandar una sola forma, así que aquí se decide por aviso. */
+  if (ev.startsWith("semana_obra")) {
+    return {
+      ...base,
+      dias: ["Lun 15", "Mar 16", "Mié 17", "Jue 18", "Vie 19"],
+      filas: [{ titulo: "CASA DE EJEMPLO", celdas: ["", "I", "·", "·", "T"] }],
+      requisiciones: [],
+    };
+  }
+  return { ...base, dias: 12 };
+};
 
 const campo = "w-full px-2 py-1.5 border border-stone-300 rounded text-xs";
 
@@ -72,7 +120,11 @@ export default function Avisos({ setAviso }) {
   const [ocupado, setOcupado] = useState(null);
   const [filtro, setFiltro] = useState("");
   const [abierto, setAbierto] = useState(null);   // qué aviso está en modo editar
-  const [previa, setPrevia] = useState(null);     // { asunto, html }
+  /* La previa se despliega DEBAJO del aviso, no en una ventana encima.
+     Fran: «mi idea era que saliera de cada una de esas notificaciones como un
+     drop-down para ver el machote». Una ventana modal tapa la lista y obliga a
+     cerrarla para comparar dos avisos; esto se queda abierto. */
+  const [previa, setPrevia] = useState({});      // evento → {asunto, html, muestra} | {error}
   const [nuevos, setNuevos] = useState({});       // evento → correo que se escribe
   const [desc, setDesc] = useState({});           // evento → descripción en edición
   const [creando, setCreando] = useState(false);
@@ -96,9 +148,18 @@ export default function Avisos({ setAviso }) {
   };
 
   const verCorreo = async (ev, datosPropios) => {
-    const r = await hacer(
-      { accion: "previa", evento: ev, datos: datosPropios || MUESTRA(ev) }, null, "previa:" + ev);
-    if (r?.html) setPrevia({ evento: ev, asunto: r.asunto, html: r.html, muestra: !datosPropios });
+    if (previa[ev]) { setPrevia({ ...previa, [ev]: null }); return; }   // segundo clic: cerrar
+    setOcupado("previa:" + ev);
+    try {
+      const r = await window.avisos(
+        { accion: "previa", evento: ev, datos: datosPropios || MUESTRA(ev) });
+      setPrevia({ ...previa, [ev]: { asunto: r.asunto, html: r.html, muestra: !datosPropios } });
+    } catch (e) {
+      /* Un aviso que no se deja previsualizar NO está roto: casi siempre es que
+         su plantilla exige datos que sólo tiene la app. Se dice así, con el
+         motivo tal cual lo contestó `send-mail`, en vez de un error pelón. */
+      setPrevia({ ...previa, [ev]: { error: String(e?.message || e) } });
+    } finally { setOcupado(null); }
   };
 
   const grupos = useMemo(() => {
@@ -171,8 +232,7 @@ export default function Avisos({ setAviso }) {
 
       {creando && <AvisoNuevo
         correosConocidos={[...new Set((datos.filas || []).map((f) => f.email))].sort()}
-        hacer={hacer} onListo={() => { setCreando(false); cargar(); }}
-        onPrevia={(ev, d) => verCorreo(ev, d)} />}
+        hacer={hacer} onListo={() => { setCreando(false); cargar(); }} />}
 
       <div className="space-y-2">
         {visibles.map(([ev, lista]) => {
@@ -211,7 +271,7 @@ export default function Avisos({ setAviso }) {
                 <button disabled={ocupado === "previa:" + ev}
                   onClick={() => verCorreo(ev, meta?.manual ? meta.formato : null)}
                   className="text-[11px] px-2 py-0.5 border border-stone-300 rounded hover:bg-stone-50 disabled:opacity-30">
-                  {ocupado === "previa:" + ev ? "…" : "Ver el correo"}
+                  {ocupado === "previa:" + ev ? "…" : previa[ev] ? "Ocultar el correo" : "Ver el correo"}
                 </button>
                 <button onClick={() => { setAbierto(edit ? null : ev); setDesc({ ...desc, [ev]: meta?.descripcion || "" }); }}
                   className="text-[11px] px-2 py-0.5 border border-stone-300 rounded hover:bg-stone-50">
@@ -270,6 +330,8 @@ export default function Avisos({ setAviso }) {
                   </span>
                 )}
               </div>
+
+              {previa[ev] && <PanelCorreo {...previa[ev]} />}
 
               {edit && (
                 <div className="mt-3 pt-3 border-t border-stone-200 space-y-3">
@@ -347,7 +409,6 @@ export default function Avisos({ setAviso }) {
         )}
       </div>
 
-      {previa && <Previa {...previa} onClose={() => setPrevia(null)} />}
 
       <p className="text-[10px] text-stone-400">
         La lista vive en el Supabase del Quote Creator, junto al emisor de correo.
@@ -358,32 +419,36 @@ export default function Avisos({ setAviso }) {
   );
 }
 
-/* El correo, dentro de un iframe.
+/* El correo, dentro de un iframe, desplegado bajo su aviso.
    `srcDoc` y no `dangerouslySetInnerHTML`: el HTML trae sus propios estilos y
    sueltos en la página se comerían el resto de la pantalla. El iframe también
    lo aísla, que es lo correcto para contenido que arma otra cosa. */
-function Previa({ evento, asunto, html, muestra, onClose }) {
-  return (
-    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
-      onClick={onClose}>
-      <div className="bg-white rounded-lg max-w-3xl w-full max-h-[85vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}>
-        <div className="p-3 border-b border-stone-200">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-xs text-stone-500">{evento}</span>
-            <button onClick={onClose} className="ml-auto text-stone-400 hover:text-stone-700 text-lg leading-none">×</button>
-          </div>
-          <div className="text-xs font-semibold mt-1">{asunto}</div>
-          {muestra && (
-            <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-1.5 mt-1.5">
-              Es el <b>marco</b> del correo. Los renglones los llena la app en el
-              momento de mandarlo, así que aquí se ven vacíos o de ejemplo — el
-              diseño, el asunto y las secciones sí son los de verdad.
-            </p>
-          )}
-        </div>
-        <iframe title="correo" srcDoc={html} className="flex-1 w-full rounded-b-lg" />
+function PanelCorreo({ asunto, html, muestra, error }) {
+  if (error) {
+    return (
+      <div className="mt-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded p-2">
+        <b>Este machote no se puede ver sin datos reales.</b> Su plantilla arma una
+        tabla con lo que manda la app —las partidas, los hitos, la rejilla de la
+        semana— y con datos de ejemplo no alcanza a llenarla. El aviso está bien;
+        lo que no alcanza es la previa.
+        <div className="font-mono text-[10px] text-amber-700 mt-1">{error}</div>
       </div>
+    );
+  }
+  return (
+    <div className="mt-2 border border-stone-200 rounded overflow-hidden">
+      <div className="px-2 py-1.5 bg-stone-50 border-b border-stone-200">
+        <div className="text-[10px] uppercase tracking-widest text-stone-400">Asunto</div>
+        <div className="text-xs font-semibold">{asunto}</div>
+      </div>
+      {muestra && (
+        <p className="text-[10px] text-amber-800 bg-amber-50 border-b border-amber-200 px-2 py-1.5">
+          Es el <b>machote</b>, con datos inventados. El diseño, el asunto y las
+          secciones son los de verdad; los números y los nombres los pone la app
+          en el momento de mandarlo.
+        </p>
+      )}
+      <iframe title="correo" srcDoc={html} className="w-full h-[460px] bg-white" />
     </div>
   );
 }
@@ -391,7 +456,7 @@ function Previa({ evento, asunto, html, muestra, onClose }) {
 /* Un aviso hecho a mano: clave, contenido y a quién va.
    Usa el formato genérico de `send-mail` —título, subtítulo, nota y secciones—
    que es el único que no necesita una plantilla nueva desplegada. */
-function AvisoNuevo({ correosConocidos, hacer, onListo, onPrevia }) {
+function AvisoNuevo({ correosConocidos, hacer, onListo }) {
   const [ev, setEv] = useState("");
   const [descripcion, setDescripcion] = useState("");
   const [titulo, setTitulo] = useState("");
@@ -401,6 +466,9 @@ function AvisoNuevo({ correosConocidos, hacer, onListo, onPrevia }) {
   const [elegidos, setElegidos] = useState([]);
   const [otros, setOtros] = useState("");
   const [yendo, setYendo] = useState(false);
+  /* La previa de este formulario vive AQUÍ y no arriba: la clave todavía no
+     existe en la lista, así que el panel de su renglón no tendría renglón. */
+  const [mio, setMio] = useState(null);
 
   /* La clave entra al mismo espacio de nombres que los avisos de las apps: si
      se escribe con espacios o acentos, `send-mail` no la va a encontrar nunca
@@ -540,15 +608,25 @@ function AvisoNuevo({ correosConocidos, hacer, onListo, onPrevia }) {
           className="px-3 py-1.5 bg-emerald-700 text-white text-xs rounded hover:bg-emerald-800 disabled:opacity-30">
           Guardar el aviso
         </button>
-        <button disabled={!clave || yendo} onClick={() => onPrevia(clave, formato())}
+        <button disabled={!clave || yendo} onClick={async () => {
+            if (mio) { setMio(null); return; }
+            setYendo(true);
+            try {
+              const r = await window.avisos({ accion: "previa", evento: clave, datos: formato() });
+              setMio({ asunto: r.asunto, html: r.html });
+            } catch (e) { setMio({ error: String(e?.message || e) }); }
+            setYendo(false);
+          }}
           className="px-3 py-1.5 border border-stone-300 text-xs rounded hover:bg-stone-50 disabled:opacity-30">
-          Ver el correo
+          {mio ? "Ocultar el correo" : "Ver el correo"}
         </button>
         <button disabled={!clave || yendo} onClick={mandar}
           className="px-3 py-1.5 border border-amber-400 text-amber-800 text-xs rounded hover:bg-amber-50 disabled:opacity-30">
           Mandarlo ahora
         </button>
       </div>
+
+      {mio && <PanelCorreo {...mio} />}
     </div>
   );
 }
