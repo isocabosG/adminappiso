@@ -77,17 +77,28 @@ const mx0 = (n) => (isFinite(n) ? n.toLocaleString("es-MX", { maximumFractionDig
    ensena cada moneda aparte. Los contratos se capturan CON IVA, igual que el contratado. */
 const ctaMonedaDe = (r) => (/d[oó]lar|usd/i.test(r?.cuenta || "") ? "USD"
   : /peso|mxn/i.test(r?.cuenta || "") ? "MXN" : (r?.cur === "MXN" ? "MXN" : "USD"));
-function contratoSeparado(datos, pagosOV, tc) {
+/* [17-dic-2026, tarde] EL COMBINADO VA AL TC DEL CONTRATO, NO AL DE HOY. Fran con CHILENO GV 4B:
+   «hasta arriba dice contratado 198,478; deberia decir 196,955, lo de la orden de venta». Tiene
+   razon: la OV ya trae la parte en pesos convertida al TC del dia en que se armo, y eso es lo que
+   se firmo. Si `totalOV` (con IVA, en USD) es mayor que el contrato USD, ese TC se deduce:
+   tcK = contrato MXN / (totalOV - contrato USD) — en la 4B, 492,993.36 / 26,648 = 18.50. Con el,
+   el contratado combinado es EXACTO la OV y no se mueve con el dolar. Solo si la OV no lo permite
+   (sin total, o menor que la parte USD) se cae al TC de hoy, y se dice. */
+function contratoSeparado(datos, pagosOV, tc, totalOV) {
   const cs = datos?.contratoSep;
   if (!cs?.on) return null;
   const cUSD = +cs.usd || 0, cMXN = +cs.mxn || 0;
+  const resto = (+totalOV || 0) - cUSD;
+  const tcK = (cMXN > 0 && resto > 0.5) ? cMXN / resto : 0;
+  const tcHoy = tc;
+  tc = tcK > 0 ? tcK : tcHoy;
   let zUSD = 0, zMXN = 0, sinPesos = 0;
   for (const r of (pagosOV?.lista || [])) {
     const m = +r.monto || 0;
     if (r.cur === "MXN") { zMXN += m; continue; }                     // pago a factura en pesos
     if (ctaMonedaDe(r) === "MXN") {
       if (+r.bcy > 0) zMXN += +r.bcy;                                  // lo que entro en pesos
-      else { sinPesos++; zMXN += tc > 0 ? m * tc : 0; }                // cache viejo sin bcy
+      else { sinPesos++; zMXN += tcHoy > 0 ? m * tcHoy : 0; }          // cache viejo sin bcy: aproximado al TC de hoy
     } else zUSD += m;
   }
   let mUSD = 0, mMXN = 0;
@@ -98,7 +109,8 @@ function contratoSeparado(datos, pagosOV, tc) {
   const totalEq = cUSD + eq(cMXN), saldoEq = saldoUSD + eq(saldoMXN);
   const cobEq = Math.max(0, totalEq - saldoEq);
   const pct = totalEq > 0 ? (saldoEq <= 0.5 ? 100 : Math.max(0, Math.min(99, Math.floor((cobEq / totalEq) * 100)))) : null;
-  return { cUSD, cMXN, zUSD, zMXN, mUSD, mMXN, cobUSD, cobMXN, saldoUSD, saldoMXN, totalEq, saldoEq, cobEq, pct, sinPesos, sinTc: !(tc > 0) };
+  return { cUSD, cMXN, zUSD, zMXN, mUSD, mMXN, cobUSD, cobMXN, saldoUSD, saldoMXN, totalEq, saldoEq, cobEq, pct, sinPesos, sinTc: !(tc > 0),
+           tcUsado: tc, tcDelContrato: tcK > 0 };
 }
 /* ---------------------------------------------------------------------------
    HOY, DONDE ESTÁ LA GENTE — NO EN UTC  [7-nov-2026]
@@ -3535,7 +3547,8 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   // porque son el documento con el que se cobra; si no, la de la OV.
   // [17-dic-2026] Contratos separados USD + MXN: ver contratoSeparado(). Se lee tcFix y no `tc`
   // porque `tc` se declara mas abajo y estas funciones se llaman antes.
-  const sepDe = (s) => contratoSeparado(proyData[s.salesorder_id], pagos[s.salesorder_number], +tcFix || 0);
+  const sepDe = (s) => contratoSeparado(proyData[s.salesorder_id], pagos[s.salesorder_number], +tcFix || 0,
+    contratados[s.salesorder_number] !== undefined ? contratados[s.salesorder_number] : (+s.total || 0) * ivaF(s));
   const curOf = (s) => { if (sepDe(s)) return "USD"; const f = facOf(s); return f ? f.cur : String(s.currency_code || "MXN").toUpperCase(); };
   // Postventa: el cliente literal "POSTVENTA" cubre 121 de 123 casos; los otros
   // dos se le facturaron al cliente real pero traen POSTVENTA en el nombre.
@@ -4688,7 +4701,7 @@ function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catal
   // Total con IVA: si el usuario capturó monto, +16%. Si es cerrado sin captura, el total EXACTO de la OV (Zoho).
   const conIva0 = manual ? contratadoBase * 1.16 : (cerrado ? (+so.total || baseAuto * 1.16) : contratadoBase * 1.16);
   // [17-dic-2026] Contratos separados: el contratado es USD + MXN al TC del dia. Ver contratoSeparado().
-  const sep = contratoSeparado(datos, pagosOV, +tcFix || 0);
+  const sep = contratoSeparado(datos, pagosOV, +tcFix || 0, conIva0);
   const conIva = sep ? sep.totalEq : conIva0;
   // Cotejo contra el valor de contrato/cotización que capture el usuario
   const contratoRef = datos.contratoRef != null && datos.contratoRef !== "" ? +datos.contratoRef : null;
@@ -5186,9 +5199,9 @@ ${porPagar >= 0
                 <div className="md:col-span-2 text-[11px] font-mono leading-relaxed">
                   <div>USD · contratado ${mx0(sep.cUSD)} · cobrado ${mx0(sep.cobUSD)} · <b className={sep.saldoUSD > 0.5 ? "text-amber-700" : "text-emerald-700"}>por cobrar ${mx0(sep.saldoUSD)}</b></div>
                   <div>MXN · contratado ${mx0(sep.cMXN)} · cobrado ${mx0(sep.cobMXN)} · <b className={sep.saldoMXN > 0.5 ? "text-amber-700" : "text-emerald-700"}>por cobrar ${mx0(sep.saldoMXN)}</b></div>
-                  <div className="text-stone-400">Combinado al TC {(+tcFix || 0).toFixed(2)}: ${mx0(sep.totalEq)} USD · {sep.pct == null ? "—" : sep.pct + "%"} pagado</div>
+                  <div className="text-stone-400">Combinado al TC {sep.tcDelContrato ? "del contrato" : "de hoy"} {(sep.tcUsado || 0).toFixed(2)}: ${mx0(sep.totalEq)} USD · {sep.pct == null ? "—" : sep.pct + "%"} pagado</div>
                   {sep.sinTc && <div className="text-red-700">Sin tipo de cambio del día: la parte en pesos no entra al combinado.</div>}
-                  {sep.sinPesos > 0 && <div className="text-amber-700">{sep.sinPesos} pago(s) en pesos vienen sin su monto en pesos: dale «Refrescar de Zoho» en Proyectos.</div>}
+                  {sep.sinPesos > 0 && <div className="text-amber-700">{sep.sinPesos} pago(s) en pesos vienen sin su monto en pesos: en la lista de Proyectos dale «↻ Actualizar de Zoho» (no «Recargar», que solo recarga la página).</div>}
                 </div>
               )}
             </div>
@@ -5297,8 +5310,8 @@ ${porPagar >= 0
               <p className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2.5 py-1.5">
                 Contratos separados: <b>USD</b> por cobrar ${mx0(sep.saldoUSD)} de ${mx0(sep.cUSD)} · <b>MXN</b> por cobrar
                 ${mx0(sep.saldoMXN)} de ${mx0(sep.cMXN)}. Los ${mx0(conIva)} USD de arriba son los dos contratos sumados con los
-                pesos al TC de hoy ({(+tcFix || 0).toFixed(2)}); por eso se mueven con el tipo de cambio aunque el contrato no cambie.
-                Lo que cuenta es el saldo de cada moneda.
+                pesos al TC {sep.tcDelContrato ? "del contrato" : "de hoy"} ({(sep.tcUsado || 0).toFixed(2)}){sep.tcDelContrato ? ", el mismo con el que se armó la orden de venta" : ""}.
+                Lo que cuenta para cobrar es el saldo de cada moneda.
               </p>
             ) : vsContrato && (
               <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
