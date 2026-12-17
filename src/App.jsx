@@ -4692,7 +4692,11 @@ function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catal
   const conIva = sep ? sep.totalEq : conIva0;
   // Cotejo contra el valor de contrato/cotización que capture el usuario
   const contratoRef = datos.contratoRef != null && datos.contratoRef !== "" ? +datos.contratoRef : null;
-  const cotejoDiff = contratoRef != null ? conIva - contratoRef : null;
+  /* [17-dic-2026] Con contratos separados el cotejo va contra la OV de Zoho (conIva0), no contra el
+     combinado: el combinado convierte los pesos al TC de HOY y la OV los convirtio al TC del dia en
+     que se armo. En CHILENO GV 4B salia «diferencia de 1,523.05» que era puro tipo de cambio
+     (492,993.36 MXN / 18.50 = 26,648 USD en la OV; / 17.50 = 28,171 hoy). */
+  const cotejoDiff = contratoRef != null ? (sep ? conIva0 : conIva) - contratoRef : null;
   const pagosZoho = (so.payments || []).map((p) => ({ fecha: p.date, monto: +p.amount || 0, forma: p.payment_mode, ref: p.reference_number || "", cuenta: p.account_name || "", origen: "Zoho" }));
   const pagosManual = (datos.pagos || []).map((p) => ({ ...p, monto: +p.monto || 0, origen: "Manual" }));
   const pagos = [...pagosZoho, ...pagosManual].sort((a, b) => ((a.fecha || "") < (b.fecha || "") ? -1 : 1));
@@ -5289,7 +5293,14 @@ ${porPagar >= 0
               <div className="bg-stone-50 rounded-lg p-3"><p className="text-[10px] uppercase tracking-widest text-stone-400">Cobrado</p><p className="text-sm font-semibold font-mono">${mx0(totalPagado)}</p></div>
               <div className={`rounded-lg p-3 ${vsContrato ? "bg-amber-50" : "bg-stone-50"}`}><p className={`text-[10px] uppercase tracking-widest ${vsContrato ? "text-amber-700" : "text-stone-400"}`}>Por cobrar</p><p className="text-sm font-semibold font-mono">${mx0(porPagar)}</p>{vsContrato ? <p className="text-[10px] text-amber-700">vs. contrato</p> : null}</div>
             </div>
-            {vsContrato && (
+            {sep ? (
+              <p className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2.5 py-1.5">
+                Contratos separados: <b>USD</b> por cobrar ${mx0(sep.saldoUSD)} de ${mx0(sep.cUSD)} · <b>MXN</b> por cobrar
+                ${mx0(sep.saldoMXN)} de ${mx0(sep.cMXN)}. Los ${mx0(conIva)} USD de arriba son los dos contratos sumados con los
+                pesos al TC de hoy ({(+tcFix || 0).toFixed(2)}); por eso se mueven con el tipo de cambio aunque el contrato no cambie.
+                Lo que cuenta es el saldo de cada moneda.
+              </p>
+            ) : vsContrato && (
               <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
                 Este proyecto se mide <b>contra el contrato</b>, no contra la factura: ${mx0(conIva)} contratados
                 menos ${mx0(cobradoVsContrato)} cobrados. El saldo de las facturas de Zoho es ${mx0(saldoFact)},
