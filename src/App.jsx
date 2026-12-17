@@ -3,6 +3,7 @@ import { LOGO_ISO, LEAF_WHITE } from "./logoISO.js";
 import { supabase } from "./supabaseClient.js";
 import Preguntar from "./Preguntar.jsx";
 import Usuarios from "./Usuarios.jsx";
+import Avisos from "./Avisos.jsx";
 import { bomPorHito, sinOrden } from "./mrp.js";
 import { leadDe, porqueLead, fechaPedido } from "./hitos.js";
 
@@ -2326,8 +2327,14 @@ function App({ perfil, correo }) {
   // Si la gobernara el rol, ponerse un rol restringido borraria la pantalla
   // desde donde se cambian los roles — y el unico super se quedaria encerrado,
   // sin nadie que pudiera devolverselo desde la app.
+  // Avisos tampoco la gobierna PESTANAS_POR_ROL: es direccion y administracion,
+  // decision de Fran el 17-dic-2026. No se colgo de `admin_accesos` porque ese
+  // es el candado de las CUENTAS, y quien administra cuentas no es
+  // necesariamente quien decide a quien le llegan los correos de material.
   const puedeVer = (k) =>
-    k === "usuarios" ? !!perfil?.admin_accesos : !pestanasDelRol || pestanasDelRol.includes(k);
+    k === "usuarios" ? !!perfil?.admin_accesos
+      : k === "avisos" ? ["direccion", "administracion"].includes(perfil?.role)
+      : !pestanasDelRol || pestanasDelRol.includes(k);
   // Si `vista` quedara en una pantalla no permitida (un estado viejo, un
   // cambio de rol en caliente), cae a proyectos en vez de pintarla.
   const vistaSegura = puedeVer(vista) ? vista : "proyectos";
@@ -2491,6 +2498,9 @@ function App({ perfil, correo }) {
             {[["proyectos", "Proyectos", 0], ["articulos", "Costos", pendientes], ["importaciones", "Importaciones", 0], ["tesoreria", "Tesorería", 0], ["flujo", "Flujo", 0], ["inventario", "Inventario", 0], ["mrp", "MRP", 0], ["limpieza", "Limpieza", 0], ["mas", "Más", 0],
               // La pestana solo aparece para quien administra accesos. Esconderla
               // es comodidad, no permiso: quien impide es la Edge Function.
+              // Igual que Usuarios: esconderla es comodidad, no permiso.
+              // Quien impide es la Edge Function `avisos`.
+              ["avisos", "Avisos", 0],
               ...(perfil?.admin_accesos ? [["usuarios", "Usuarios", 0]] : [])].filter(([k]) => puedeVer(k)).map(([k, t, badge]) => (
               <button key={k} onClick={() => setVista(k)}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors relative inline-flex items-center ${vistaSegura === k ? "bg-white text-emerald-800 shadow" : "text-emerald-50 hover:bg-white/15"}`}>
@@ -2537,6 +2547,7 @@ function App({ perfil, correo }) {
         {vistaSegura === "tesoreria" && <Tesoreria {...{ cuentas, saveCuentas, operaciones, saveOperaciones, tcFix, saveTcFix, pedimentos, setAviso }} />}
         {vistaSegura === "limpieza" && <LimpiezaSO setAviso={setAviso} />}
         {vistaSegura === "usuarios" && perfil?.admin_accesos && <Usuarios setAviso={setAviso} />}
+        {vistaSegura === "avisos" && puedeVer("avisos") && <Avisos setAviso={setAviso} />}
         {vistaSegura === "mas" && <Mas {...{ catalogo, fletes, pedimentos, cuentas, operaciones, tcFix, perfil, saveCatalogo, saveFletes, savePedimentos, saveCuentas, saveOperaciones, saveTcFix, setAviso }} />}
       </main>
     </div>

@@ -87,6 +87,18 @@ window.acceso = async (payload) => {
   return data
 }
 
+// Pantalla de Avisos. Va a la Edge Function `avisos`, que revisa el rol y
+// reenvia a Quote Creator, donde vive la lista de destinatarios. La llave de
+// esa puerta NO puede bajar aqui: esto es una SPA y todo lo que toca el
+// navegador es publico. Como en acceso, el error NO se traga — un cambio de
+// destinatarios que no se aplico tiene que verse.
+window.avisos = async (payload) => {
+  const { data, error } = await supabase.functions.invoke('avisos', { body: payload })
+  if (error) throw new Error(await detalleError(error))
+  if (data && data.ok === false && data.error) throw new Error(textoError(data.error))
+  return data
+}
+
 // Helper del AJUSTE POR CIERRE DE PROYECTO. Va a la Edge Function 'so-ajuste',
 // que es la unica que escribe en Zoho. El permiso (profiles.puede_ajustar) lo
 // revisa la funcion con el JWT de quien llama: esconder el boton en la app no
