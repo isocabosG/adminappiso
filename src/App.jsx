@@ -4,6 +4,7 @@ import { supabase } from "./supabaseClient.js";
 import Preguntar from "./Preguntar.jsx";
 import Usuarios from "./Usuarios.jsx";
 import Avisos from "./Avisos.jsx";
+import Buzon from "./Buzon.jsx";
 import { bomPorHito, sinOrden } from "./mrp.js";
 import { leadDe, porqueLead, fechaPedido } from "./hitos.js";
 
@@ -2570,6 +2571,7 @@ function App({ perfil, correo }) {
               className="ml-1.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/30 text-emerald-50 text-xs font-medium hover:bg-white/15 transition-colors">
               <span className="text-sm leading-none">{dark ? "☀️" : "🌙"}</span>{dark ? "Claro" : "Oscuro"}
             </button>
+            <Buzon />
             <button onClick={cerrarSesion} title="Cerrar sesión"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/30 text-emerald-50 text-xs font-medium hover:bg-white/15 transition-colors">
               <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
@@ -4105,9 +4107,24 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   // ── Resumen ────────────────────────────────────────────────────────────
   // Cada proyecto cuenta en SU moneda. El combinado convierte los pesos a
   // dólares al TC del día; nunca se suman montos de distinta divisa en crudo.
+  /* [17-dic-2026] Fran: «cuando se activa la casilla de contratos separados, toda la vista de ese
+     proyecto, incluso el resumen de arriba, debe decir tanto en pesos y tanto en dolares; para
+     poder sacar de un cliente cuanto se ha facturado, cobrado y lo que nos debe».
+     Un proyecto con contrato separado aporta su parte USD a USD y su parte MXN a MXN, cada una en
+     su moneda real (no el combinado). Cuenta como UN proyecto, del lado USD, y se dice cuantos son
+     mixtos. `fact` = lo facturado en Zoho, en la moneda de sus facturas. */
   const sumar = (lista) => {
-    const a = { USD: { contr: 0, cobr: 0, pend: 0, n: 0 }, MXN: { contr: 0, cobr: 0, pend: 0, n: 0 } };
+    const a = { USD: { contr: 0, cobr: 0, pend: 0, fact: 0, n: 0 }, MXN: { contr: 0, cobr: 0, pend: 0, fact: 0, n: 0 }, mixtos: 0 };
     for (const s of lista) {
+      const f = facOf(s);
+      if (f) a[f.cur === "USD" ? "USD" : "MXN"].fact += +f.total || 0;
+      const sp = sepDe(s);
+      if (sp) {
+        a.USD.contr += sp.cUSD; a.USD.pend += sp.saldoUSD; a.USD.cobr += Math.max(0, sp.cUSD - sp.saldoUSD);
+        a.MXN.contr += sp.cMXN; a.MXN.pend += sp.saldoMXN; a.MXN.cobr += Math.max(0, sp.cMXN - sp.saldoMXN);
+        a.USD.n++; a.mixtos++;
+        continue;
+      }
       const cur = curOf(s) === "USD" ? "USD" : "MXN";
       const t = totDoc(s), b = balNeto(s);
       a[cur].contr += t; a[cur].pend += b; a[cur].cobr += (t - b); a[cur].n++;
@@ -4183,9 +4200,10 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
         {/* Una tarjeta por número. Arriba el combinado en dólares (es la única
             cifra comparable entre proyectos); abajo cada moneda con su monto
             real, sin convertir. */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           {[
             ["Contratado (con IVA)", "contr"],
+            ["Facturado en Zoho", "fact"],
             ["Cobrado", "cobr"],
             ["Por cobrar", "pend"],
           ].map(([rotulo, campo]) => (
@@ -4198,6 +4216,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
               <div className="mt-1 space-y-0.5 text-[11px] font-mono text-emerald-100/90">
                 <p>${mx0(T.USD[campo])} <span className="text-emerald-200/70">USD</span> · {T.USD.n} proy.</p>
                 <p>${mx0(T.MXN[campo])} <span className="text-emerald-200/70">MXN</span> · {T.MXN.n} proy.</p>
+                {T.mixtos > 0 && campo === "contr" ? <p className="text-indigo-200 font-sans">{T.mixtos} con contrato USD + MXN: cada parte va en su moneda</p> : null}
                 {campo === "contr" && estimadas > 0 ? (
                   <p className="text-amber-200 font-sans not-italic" title="El contratado de esas OV no viene de contratado-anio; se estima con el total del encabezado y puede quedar corto.">
                     {estimadas} estimada{estimadas === 1 ? "" : "s"}: ese año no está barrido
@@ -4438,7 +4457,11 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
                   <p className="text-[11px] text-stone-400">{s.customer_name} · {s.date}</p>
                 </div>
                 <div className="text-right font-mono text-xs">
-                  <p className="text-stone-500">Total <span className="text-stone-800 font-semibold">${mx0(totDoc(s))}</span> <span className="text-[9px] text-stone-400">{curOf(s)}</span></p>
+                  <p className="text-stone-500">Total <span className="text-stone-800 font-semibold">${mx0(totDoc(s))}</span> <span className="text-[9px] text-stone-400">{curOf(s)}</span>
+                    {sepDe(s) ? <span className="ml-1 text-[9px] px-1 py-0.5 rounded bg-indigo-100 text-indigo-800 font-semibold font-sans">USD+MXN</span> : null}</p>
+                  {sepDe(s) ? (
+                    <p className="text-[10px] text-indigo-700">debe ${mx0(sepDe(s).saldoUSD)} USD · ${mx0(sepDe(s).saldoMXN)} MXN</p>
+                  ) : null}
                   <p className="text-stone-500">
                     Pagado <span className={`font-semibold ${pct === null ? "text-stone-400" : pct >= 100 ? "text-teal-700" : pct <= 50 ? "text-amber-700" : "text-stone-800"}`}>{pct === null ? "—" : pct + "%"}</span>
                   </p>
