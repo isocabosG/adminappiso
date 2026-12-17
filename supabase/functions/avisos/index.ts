@@ -74,9 +74,19 @@ Deno.serve(async (req) => {
      * es un rastro. Aquí ya sabemos quién es por su sesión.
      */
     const salida = { ...body } as Record<string, unknown>;
-    if (String(body?.accion || "") === "agregar") {
+    const soyYo = yo.full_name || quien.email || "alguien";
+    const accion = String(body?.accion || "");
+    if (accion === "agregar") {
       const hoy = new Date().toISOString().slice(0, 10);
-      salida.nota = `Lo agregó ${yo.full_name || quien.email || "alguien"} el ${hoy}`;
+      salida.nota = `Lo agregó ${soyYo} el ${hoy}`;
+    }
+    if (accion === "guardar_aviso") salida.quien = soyYo;
+    /* Un envío manual lleva firma en el pie: un correo de la empresa que nadie
+       sabe quién mandó es el que acaba contestándose a `isonotifies@`. */
+    if (accion === "enviar") {
+      const d = (salida.datos ?? {}) as Record<string, unknown>;
+      const pie = String(d.nota ?? "").trim();
+      salida.datos = { ...d, nota: (pie ? pie + "\n\n" : "") + `Lo mandó ${soyYo} desde AdminAppISO.` };
     }
 
     const r = await fetch(DESTINO, {

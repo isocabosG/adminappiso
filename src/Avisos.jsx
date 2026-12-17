@@ -1,16 +1,29 @@
 // Pantalla de Avisos — AdminAppISO
 //
-// Quién recibe cada correo automático de las siete apps. Hasta hoy eso se
-// tocaba con SQL en el Supabase del Quote Creator; en una semana se pidieron
-// dos cambios y los dos pasaron por una consulta a mano.
+// Quién recibe cada correo automático de las siete apps, qué dice cada uno, y
+// de dónde salen los avisos hechos a mano.
 //
 // Archivo aparte, como Usuarios: App.jsx pasa de 7,000 líneas y cada parche a
 // ciegas ahí adentro ha costado una caída en producción.
 //
-// Aquí NO vive ningún permiso. Esta pantalla pinta y apaga controles por
+// Aquí NO vive ningún permiso. La pantalla pinta y apaga controles por
 // comodidad; quien impide es la Edge Function `avisos`, que revisa el rol en
 // CADA llamada. Y la lista no vive en esta base: vive en la del Quote Creator,
 // junto a `send-mail`, que es quien la lee.
+//
+// LO QUE CAMBIÓ EL 17-DIC-2026, y por qué:
+//
+//   · La × de borrar ya no cuelga del correo. Fran: «sin querer le pique a la
+//     x de un mail y lo elimino». Un botón destructivo a un píxel de uno que
+//     se usa todo el tiempo no es un botón, es una trampa. Borrar vive dentro
+//     de «Editar», que es donde uno entra a propósito.
+//   · Apagar es ahora lo normal y borrar la excepción: apagado se ve, tiene
+//     nota y se vuelve a prender; borrado se pierde.
+//   · «Ver el correo» enseña el correo DE VERDAD, pedido a `send-mail`. Era
+//     eso o que yo escribiera a mano la descripción de dieciocho avisos, y una
+//     descripción a mano es el comentario que un día deja de ser cierto.
+//   · La lista de bloqueo se ve. `mail_bloqueados` tapa TODO: alguien puede
+//     estar en verde aquí y llevar meses sin recibir nada.
 import React, { useState, useEffect, useMemo } from "react";
 
 /*
@@ -37,12 +50,32 @@ const fecha = (iso) => {
     + " " + d.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
 };
 
+/* Datos de muestra para la vista previa.
+   Las plantillas propias los ignoran —pintan su marco vacío, que es justo lo
+   que se viene a ver— y las genéricas los usan para tener algo que enseñar.
+   Sin esto, `send-mail` revienta con «reporte_vacio» y la previa se ve rota
+   cuando en realidad el aviso está bien. */
+const MUESTRA = (ev) => ({
+  titulo: ev,
+  subtitulo: "vista previa",
+  secciones: [{
+    titulo: "Así se arma",
+    filas: [["Los renglones", "los llena la app en el momento de mandarlo"]],
+  }],
+});
+
+const campo = "w-full px-2 py-1.5 border border-stone-300 rounded text-xs";
+
 export default function Avisos({ setAviso }) {
   const [datos, setDatos] = useState(null);
   const [err, setErr] = useState(null);
   const [ocupado, setOcupado] = useState(null);
   const [filtro, setFiltro] = useState("");
-  const [nuevos, setNuevos] = useState({});   // evento → correo que se está escribiendo
+  const [abierto, setAbierto] = useState(null);   // qué aviso está en modo editar
+  const [previa, setPrevia] = useState(null);     // { asunto, html }
+  const [nuevos, setNuevos] = useState({});       // evento → correo que se escribe
+  const [desc, setDesc] = useState({});           // evento → descripción en edición
+  const [creando, setCreando] = useState(false);
 
   const cargar = async () => {
     try { setDatos(await window.avisos({ accion: "listar" })); setErr(null); }
@@ -53,29 +86,39 @@ export default function Avisos({ setAviso }) {
   const hacer = async (payload, aviso, marca) => {
     setOcupado(marca);
     try {
-      await window.avisos(payload);
-      await cargar();
-      setAviso?.({ t: "ok", m: aviso });
-      return true;
+      const r = await window.avisos(payload);
+      if (aviso !== null) { await cargar(); setAviso?.({ t: "ok", m: aviso }); }
+      return r;
     } catch (e) {
       setAviso?.({ t: "err", m: String(e?.message || e) });
-      return false;
+      return null;
     } finally { setOcupado(null); }
   };
 
-  /** Agrupado por aviso, con su gente ordenada. */
+  const verCorreo = async (ev, datosPropios) => {
+    const r = await hacer(
+      { accion: "previa", evento: ev, datos: datosPropios || MUESTRA(ev) }, null, "previa:" + ev);
+    if (r?.html) setPrevia({ evento: ev, asunto: r.asunto, html: r.html, muestra: !datosPropios });
+  };
+
   const grupos = useMemo(() => {
     const m = new Map();
     for (const f of datos?.filas || []) {
       if (!m.has(f.evento)) m.set(f.evento, []);
       m.get(f.evento).push(f);
     }
+    /* Un aviso con formato guardado y sin un solo destinatario también sale:
+       si no, el que acabas de crear desaparece hasta que le pongas a alguien. */
+    for (const a of datos?.avisos || []) if (!m.has(a.evento)) m.set(a.evento, []);
     for (const [, l] of m) l.sort((a, b) => a.email.localeCompare(b.email));
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [datos]);
 
-  /* El filtro busca en el nombre del aviso Y en los correos: la pregunta real
-     no es «qué avisos hay» sino «dónde aparece fulano». */
+  const metaDe = (ev) => (datos?.avisos || []).find((a) => a.evento === ev) || null;
+  const bloqueados = useMemo(
+    () => new Map((datos?.bloqueados || []).map((b) => [String(b.email).toLowerCase(), b.motivo])),
+    [datos]);
+
   const q = filtro.trim().toLowerCase();
   const visibles = q
     ? grupos.filter(([ev, l]) =>
@@ -87,15 +130,17 @@ export default function Avisos({ setAviso }) {
 
   const total = (datos.filas || []).length;
   const prendidos = (datos.filas || []).filter((f) => f.activo).length;
+  const tapados = (datos.filas || []).filter((f) => f.activo && bloqueados.has(f.email.toLowerCase()));
 
   return (
     <div className="space-y-4">
       <div>
         <h2 className="text-sm font-semibold">Avisos por correo</h2>
         <p className="text-xs text-stone-500">
-          Quién recibe cada correo automático de las apps. Apagar a alguien no lo
-          borra: el renglón se queda, en gris, con la nota de quién lo puso — y se
-          puede volver a prender.
+          Quién recibe cada correo automático de las apps, y qué dice cada uno.
+          Un clic en el correo lo apaga o lo prende; <b>apagar no borra</b> — el
+          renglón se queda en gris, con su nota. Para borrar, cambiar la
+          descripción o ver el correo, entra a <b>Editar</b>.
         </p>
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2 mt-2">
           <b>Los avisos con dos puntos mandan sobre el general.</b> Si existe
@@ -103,24 +148,40 @@ export default function Avisos({ setAviso }) {
           <code className="mx-1 font-mono">requisicion_nueva</code> <b>no</b> recibe ésos — no se suman.
           Para que alguien reciba los dos, tiene que estar en los dos.
         </p>
+        {tapados.length > 0 && (
+          <p className="text-xs text-red-800 bg-red-50 border border-red-300 rounded p-2 mt-2">
+            <b>{tapados.length} renglón(es) prendidos que igual no reciben:</b> esas
+            direcciones están en la lista de bloqueo, que tapa todos los correos
+            sin importar esta pantalla. Salen con un 🚫 abajo.
+          </p>
+        )}
       </div>
 
       <div className="flex gap-2 items-center flex-wrap">
         <input value={filtro} onChange={(e) => setFiltro(e.target.value)}
-          placeholder="Busca una persona o un aviso…"
-          className="px-2 py-1.5 border border-stone-300 rounded text-xs w-72" />
+          placeholder="Busca una persona o un aviso…" className={campo + " w-72"} />
         <span className="text-[10px] text-stone-400">
           {visibles.length} de {grupos.length} avisos · {prendidos} de {total} renglones prendidos
         </span>
+        <button onClick={() => setCreando((v) => !v)}
+          className="ml-auto px-3 py-1.5 bg-emerald-700 text-white text-xs font-medium rounded hover:bg-emerald-800">
+          {creando ? "Cancelar" : "+ Aviso nuevo"}
+        </button>
       </div>
+
+      {creando && <AvisoNuevo
+        correosConocidos={[...new Set((datos.filas || []).map((f) => f.email))].sort()}
+        hacer={hacer} onListo={() => { setCreando(false); cargar(); }}
+        onPrevia={(ev, d) => verCorreo(ev, d)} />}
 
       <div className="space-y-2">
         {visibles.map(([ev, lista]) => {
           const ult = datos.ultimo?.[ev];
           const cuando = fecha(ult?.creado);
-          const nuevo = nuevos[ev] || "";
+          const meta = metaDe(ev);
+          const edit = abierto === ev;
           return (
-            <div key={ev} className="bg-white border border-stone-200 rounded-lg p-3">
+            <div key={ev} className={`bg-white border rounded-lg p-3 ${edit ? "border-emerald-400" : "border-stone-200"}`}>
               <div className="flex items-baseline gap-2 flex-wrap">
                 <span className="font-mono text-xs font-semibold">{ev}</span>
                 {esEspecifico(ev) && (
@@ -129,72 +190,135 @@ export default function Avisos({ setAviso }) {
                     específico
                   </span>
                 )}
+                {meta?.manual && (
+                  <span title="Hecho a mano desde esta pantalla, no lo dispara ninguna app"
+                    className="text-[9px] uppercase tracking-wider bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded">
+                    manual
+                  </span>
+                )}
                 <span className="ml-auto text-[10px] text-stone-400">
                   {/* Sale de `mail_log`: es un hecho, no una tabla escrita a
-                      mano de «este aviso lo manda tal app», que es el
-                      comentario que un día deja de ser cierto. */}
+                      mano de «este aviso lo manda tal app». */}
                   {cuando
                     ? <>último envío {cuando}{ult.app ? ` · ${ult.app}` : ""}</>
                     : <span className="text-stone-300">sin envíos registrados</span>}
                 </span>
+                <button onClick={() => { setAbierto(edit ? null : ev); setDesc({ ...desc, [ev]: meta?.descripcion || "" }); }}
+                  className="text-[11px] px-2 py-0.5 border border-stone-300 rounded hover:bg-stone-50">
+                  {edit ? "Cerrar" : "Editar"}
+                </button>
               </div>
+
+              {meta?.descripcion && !edit && (
+                <p className="text-[11px] text-stone-500 mt-1">{meta.descripcion}</p>
+              )}
 
               <div className="flex gap-1.5 flex-wrap mt-2">
                 {lista.map((f) => {
                   const esperando = ocupado === f.id;
+                  const tapado = bloqueados.get(f.email.toLowerCase());
                   return (
-                    <span key={f.id}
-                      className={`inline-flex items-center gap-1 rounded-full border pl-2 pr-1 py-0.5 text-[11px] ${
-                        f.activo
-                          ? "bg-emerald-50 border-emerald-300 text-emerald-900"
-                          : "bg-stone-100 border-stone-300 text-stone-400 line-through"}`}>
+                    <span key={f.id} className="inline-flex items-center gap-1">
                       <button disabled={esperando}
                         title={f.activo
-                          ? "Recibe este aviso. Clic para apagarlo."
+                          ? `Recibe este aviso. Clic para apagarlo.${f.nota ? "\n" + f.nota : ""}`
                           : `Apagado. Clic para prenderlo.${f.nota ? "\n" + f.nota : ""}`}
                         onClick={() => hacer(
                           { accion: "activo", id: f.id, activo: !f.activo },
-                          `${f.email} ${f.activo ? "ya no recibe" : "vuelve a recibir"} «${ev}».`,
-                          f.id)}
-                        className="font-mono disabled:opacity-40">
+                          `${f.email} ${f.activo ? "ya no recibe" : "vuelve a recibir"} «${ev}».`, f.id)}
+                        className={`font-mono rounded-full border px-2 py-0.5 text-[11px] disabled:opacity-40 ${
+                          f.activo
+                            ? "bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100"
+                            : "bg-stone-100 border-stone-300 text-stone-400 line-through hover:bg-stone-200"}`}>
                         {esperando ? "…" : f.email}
                       </button>
-                      {/* Borrar es para el renglón que nunca debió existir —un
-                          correo mal tecleado—, no para dar de baja a alguien.
-                          Para eso está el apagador de al lado. */}
-                      <button disabled={esperando}
-                        title="Borrar el renglón. Para dar de baja a alguien, mejor apágalo."
-                        onClick={() => {
-                          if (!window.confirm(`Borrar a ${f.email} de «${ev}».\n\nEsto quita el renglón y su nota. Si sólo quieres que deje de recibirlo, apágalo con un clic en el correo — así queda el rastro.\n\n¿Borrar?`)) return;
-                          hacer({ accion: "quitar", id: f.id }, `${f.email} borrado de «${ev}».`, f.id);
-                        }}
-                        className="text-stone-300 hover:text-red-600 px-0.5 disabled:opacity-40">×</button>
+                      {tapado && (
+                        <span title={`Bloqueado: no recibe ningún correo. ${tapado || ""}`}
+                          className="text-[11px]">🚫</span>
+                      )}
                     </span>
                   );
                 })}
                 {lista.length === 0 && (
-                  <span className="text-[11px] text-stone-400">Nadie. Este aviso cae a la lista de respaldo de send-mail.</span>
+                  <span className="text-[11px] text-stone-400">
+                    Nadie. Este aviso cae a la lista de respaldo de send-mail.
+                  </span>
                 )}
               </div>
 
-              <form className="flex gap-1.5 mt-2"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const em = nuevo.trim().toLowerCase();
-                  if (!em) return;
-                  const ok = await hacer({ accion: "agregar", evento: ev, email: em },
-                    `${em} agregado a «${ev}».`, "nuevo:" + ev);
-                  if (ok) setNuevos({ ...nuevos, [ev]: "" });
-                }}>
-                <input value={nuevo}
-                  onChange={(e) => setNuevos({ ...nuevos, [ev]: e.target.value })}
-                  placeholder="agregar a alguien: nombre@innovacionsolar.com"
-                  className="flex-1 max-w-sm px-2 py-1 border border-stone-200 rounded text-[11px] font-mono" />
-                <button disabled={!nuevo.trim() || ocupado === "nuevo:" + ev}
-                  className="px-2.5 py-1 bg-emerald-700 text-white text-[11px] font-medium rounded hover:bg-emerald-800 disabled:opacity-30">
-                  {ocupado === "nuevo:" + ev ? "…" : "Agregar"}
-                </button>
-              </form>
+              {edit && (
+                <div className="mt-3 pt-3 border-t border-stone-200 space-y-3">
+                  <div>
+                    <label className="text-[10px] uppercase tracking-widest text-stone-400">
+                      Qué es este aviso
+                    </label>
+                    <textarea rows={2} value={desc[ev] ?? ""} placeholder="Para qué sirve y cuándo sale. Lo lee quien venga después de ti."
+                      onChange={(e) => setDesc({ ...desc, [ev]: e.target.value })}
+                      className={campo + " mt-0.5"} />
+                    <div className="flex gap-2 mt-1">
+                      <button disabled={ocupado === "desc:" + ev}
+                        onClick={() => hacer(
+                          { accion: "guardar_aviso", evento: ev, descripcion: desc[ev] ?? "", manual: !!meta?.manual, formato: meta?.formato ?? null },
+                          "Descripción guardada.", "desc:" + ev)}
+                        className="px-2.5 py-1 bg-emerald-700 text-white text-[11px] rounded hover:bg-emerald-800 disabled:opacity-30">
+                        Guardar
+                      </button>
+                      <button disabled={ocupado === "previa:" + ev}
+                        onClick={() => verCorreo(ev, meta?.manual ? meta.formato : null)}
+                        className="px-2.5 py-1 border border-stone-300 text-[11px] rounded hover:bg-stone-50 disabled:opacity-30">
+                        {ocupado === "previa:" + ev ? "…" : "Ver el correo"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <form className="flex gap-1.5"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const em = (nuevos[ev] || "").trim().toLowerCase();
+                      if (!em) return;
+                      const ok = await hacer({ accion: "agregar", evento: ev, email: em },
+                        `${em} agregado a «${ev}».`, "nuevo:" + ev);
+                      if (ok) setNuevos({ ...nuevos, [ev]: "" });
+                    }}>
+                    <input value={nuevos[ev] || ""}
+                      onChange={(e) => setNuevos({ ...nuevos, [ev]: e.target.value })}
+                      placeholder="agregar a alguien: nombre@innovacionsolar.com"
+                      className={campo + " flex-1 max-w-sm font-mono text-[11px]"} />
+                    <button disabled={!(nuevos[ev] || "").trim() || ocupado === "nuevo:" + ev}
+                      className="px-2.5 py-1 bg-emerald-700 text-white text-[11px] rounded hover:bg-emerald-800 disabled:opacity-30">
+                      Agregar
+                    </button>
+                  </form>
+
+                  {/* BORRAR VIVE AQUÍ Y NO AFUERA.  Fran borró un correo sin
+                      querer con la × que colgaba del renglón. Entrar a Editar
+                      es un acto deliberado; picarle a una × de seis píxeles no.
+                      Y aun aquí se pregunta, y se recuerda que apagar existe. */}
+                  {lista.length > 0 && (
+                    <div>
+                      <label className="text-[10px] uppercase tracking-widest text-stone-400">
+                        Borrar un renglón
+                      </label>
+                      <p className="text-[10px] text-stone-400 mb-1">
+                        Casi nunca es lo que quieres: borrar pierde la nota de por qué
+                        esa persona estaba aquí. Para que deje de recibir, apágala arriba.
+                      </p>
+                      <div className="flex gap-1.5 flex-wrap">
+                        {lista.map((f) => (
+                          <button key={f.id} disabled={ocupado === f.id}
+                            onClick={() => {
+                              if (!window.confirm(`Borrar a ${f.email} de «${ev}».\n\nSe va el renglón y su nota. Si sólo quieres que deje de recibirlo, ciérrale el apagador de arriba — así queda el rastro.\n\n¿Borrar?`)) return;
+                              hacer({ accion: "quitar", id: f.id }, `${f.email} borrado de «${ev}».`, f.id);
+                            }}
+                            className="font-mono text-[11px] px-2 py-0.5 border border-red-200 text-red-700 rounded hover:bg-red-50 disabled:opacity-30">
+                            borrar {f.email}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -203,11 +327,208 @@ export default function Avisos({ setAviso }) {
         )}
       </div>
 
+      {previa && <Previa {...previa} onClose={() => setPrevia(null)} />}
+
       <p className="text-[10px] text-stone-400">
         La lista vive en el Supabase del Quote Creator, junto al emisor de correo.
         Esta pantalla la lee y la escribe por una puerta con llave: ninguna app
         escribe en la base de otra.
       </p>
+    </div>
+  );
+}
+
+/* El correo, dentro de un iframe.
+   `srcDoc` y no `dangerouslySetInnerHTML`: el HTML trae sus propios estilos y
+   sueltos en la página se comerían el resto de la pantalla. El iframe también
+   lo aísla, que es lo correcto para contenido que arma otra cosa. */
+function Previa({ evento, asunto, html, muestra, onClose }) {
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
+      onClick={onClose}>
+      <div className="bg-white rounded-lg max-w-3xl w-full max-h-[85vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}>
+        <div className="p-3 border-b border-stone-200">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs text-stone-500">{evento}</span>
+            <button onClick={onClose} className="ml-auto text-stone-400 hover:text-stone-700 text-lg leading-none">×</button>
+          </div>
+          <div className="text-xs font-semibold mt-1">{asunto}</div>
+          {muestra && (
+            <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-1.5 mt-1.5">
+              Es el <b>marco</b> del correo. Los renglones los llena la app en el
+              momento de mandarlo, así que aquí se ven vacíos o de ejemplo — el
+              diseño, el asunto y las secciones sí son los de verdad.
+            </p>
+          )}
+        </div>
+        <iframe title="correo" srcDoc={html} className="flex-1 w-full rounded-b-lg" />
+      </div>
+    </div>
+  );
+}
+
+/* Un aviso hecho a mano: clave, contenido y a quién va.
+   Usa el formato genérico de `send-mail` —título, subtítulo, nota y secciones—
+   que es el único que no necesita una plantilla nueva desplegada. */
+function AvisoNuevo({ correosConocidos, hacer, onListo, onPrevia }) {
+  const [ev, setEv] = useState("");
+  const [descripcion, setDescripcion] = useState("");
+  const [titulo, setTitulo] = useState("");
+  const [subtitulo, setSubtitulo] = useState("");
+  const [nota, setNota] = useState("");
+  const [secs, setSecs] = useState([{ titulo: "", filas: [["", ""]] }]);
+  const [elegidos, setElegidos] = useState([]);
+  const [otros, setOtros] = useState("");
+  const [yendo, setYendo] = useState(false);
+
+  /* La clave entra al mismo espacio de nombres que los avisos de las apps: si
+     se escribe con espacios o acentos, `send-mail` no la va a encontrar nunca
+     y el aviso queda mudo sin decir por qué. */
+  const clave = ev.trim().toLowerCase().replace(/[^a-z0-9_:]+/g, "_").replace(/^_+|_+$/g, "");
+
+  const formato = () => ({
+    titulo: titulo.trim() || clave,
+    subtitulo: subtitulo.trim() || undefined,
+    nota: nota.trim() || undefined,
+    secciones: secs
+      .map((s) => ({
+        titulo: s.titulo.trim() || undefined,
+        filas: s.filas.filter(([k, v]) => k.trim() || v.trim()),
+      }))
+      .filter((s) => s.titulo || s.filas.length),
+  });
+
+  const destinatarios = () => [
+    ...elegidos,
+    ...otros.split(/[,\s;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean),
+  ];
+
+  const guardar = async () => {
+    if (!clave) return;
+    setYendo(true);
+    await hacer({ accion: "guardar_aviso", evento: clave, descripcion, manual: true, formato: formato() },
+      `Aviso «${clave}» guardado.`, "nuevo");
+    for (const em of destinatarios()) {
+      await hacer({ accion: "agregar", evento: clave, email: em }, null, "nuevo");
+    }
+    setYendo(false);
+    onListo();
+  };
+
+  const mandar = async () => {
+    const d = destinatarios();
+    if (!window.confirm(`Mandar «${titulo.trim() || clave}» ahora.\n\nVa a salir un correo de verdad${d.length ? ` a ${d.length} persona(s)` : ""}, además de los que ya tenga el aviso guardado.\n\n¿Mandar?`)) return;
+    setYendo(true);
+    await hacer({ accion: "enviar", evento: clave, datos: formato(), to: d }, "Correo mandado.", "nuevo");
+    setYendo(false);
+  };
+
+  return (
+    <div className="bg-white border border-emerald-300 rounded-lg p-3 space-y-3">
+      <p className="text-[11px] text-stone-500">
+        Un aviso hecho a mano. Se guarda con su clave y su gente, y lo puedes
+        mandar desde aquí. <b>Para que salga solo</b> —al surtir material, al
+        cerrar una obra— alguien tiene que dispararlo desde la app que lo sabe;
+        esto no lo programa.
+      </p>
+
+      <div className="grid gap-2 md:grid-cols-3">
+        <label className="text-[10px] uppercase tracking-widest text-stone-400">Clave
+          <input value={ev} onChange={(e) => setEv(e.target.value)} placeholder="aviso_de_almacen"
+            className={campo + " mt-0.5 font-mono normal-case tracking-normal"} />
+          {clave && clave !== ev.trim() && (
+            <span className="block text-[10px] text-amber-700 mt-0.5 normal-case tracking-normal">
+              se va a guardar como <code className="font-mono">{clave}</code>
+            </span>
+          )}
+        </label>
+        <label className="text-[10px] uppercase tracking-widest text-stone-400 md:col-span-2">Qué es
+          <input value={descripcion} onChange={(e) => setDescripcion(e.target.value)}
+            placeholder="para qué sirve y cuándo se manda"
+            className={campo + " mt-0.5 normal-case tracking-normal"} />
+        </label>
+        <label className="text-[10px] uppercase tracking-widest text-stone-400">Título
+          <input value={titulo} onChange={(e) => setTitulo(e.target.value)}
+            className={campo + " mt-0.5 normal-case tracking-normal"} />
+        </label>
+        <label className="text-[10px] uppercase tracking-widest text-stone-400">Subtítulo
+          <input value={subtitulo} onChange={(e) => setSubtitulo(e.target.value)}
+            className={campo + " mt-0.5 normal-case tracking-normal"} />
+        </label>
+        <label className="text-[10px] uppercase tracking-widest text-stone-400">Nota al pie
+          <input value={nota} onChange={(e) => setNota(e.target.value)}
+            className={campo + " mt-0.5 normal-case tracking-normal"} />
+        </label>
+      </div>
+
+      <div className="space-y-2">
+        {secs.map((s, i) => (
+          <div key={i} className="border border-stone-200 rounded p-2">
+            <div className="flex gap-2 items-center">
+              <input value={s.titulo} placeholder="Título de la sección"
+                onChange={(e) => { const c = [...secs]; c[i] = { ...s, titulo: e.target.value }; setSecs(c); }}
+                className={campo + " flex-1"} />
+              {secs.length > 1 && (
+                <button onClick={() => setSecs(secs.filter((_, j) => j !== i))}
+                  className="text-[11px] text-stone-400 hover:text-red-600 px-1">quitar sección</button>
+              )}
+            </div>
+            {s.filas.map(([k, v], j) => (
+              <div key={j} className="flex gap-2 mt-1">
+                <input value={k} placeholder="concepto"
+                  onChange={(e) => { const c = [...secs]; const f = [...s.filas]; f[j] = [e.target.value, v]; c[i] = { ...s, filas: f }; setSecs(c); }}
+                  className={campo + " flex-1"} />
+                <input value={v} placeholder="valor"
+                  onChange={(e) => { const c = [...secs]; const f = [...s.filas]; f[j] = [k, e.target.value]; c[i] = { ...s, filas: f }; setSecs(c); }}
+                  className={campo + " flex-1"} />
+                <button onClick={() => { const c = [...secs]; c[i] = { ...s, filas: s.filas.filter((_, m) => m !== j) }; setSecs(c); }}
+                  className="text-stone-300 hover:text-red-600 px-1 text-xs">×</button>
+              </div>
+            ))}
+            <button onClick={() => { const c = [...secs]; c[i] = { ...s, filas: [...s.filas, ["", ""]] }; setSecs(c); }}
+              className="text-[11px] text-emerald-700 hover:underline mt-1">+ renglón</button>
+          </div>
+        ))}
+        <button onClick={() => setSecs([...secs, { titulo: "", filas: [["", ""]] }])}
+          className="text-[11px] text-emerald-700 hover:underline">+ sección</button>
+      </div>
+
+      <div>
+        <label className="text-[10px] uppercase tracking-widest text-stone-400">A quién va</label>
+        <div className="flex gap-1.5 flex-wrap mt-1">
+          {correosConocidos.map((em) => {
+            const on = elegidos.includes(em);
+            return (
+              <button key={em}
+                onClick={() => setElegidos(on ? elegidos.filter((x) => x !== em) : [...elegidos, em])}
+                className={`font-mono rounded-full border px-2 py-0.5 text-[11px] ${
+                  on ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                     : "bg-white border-stone-300 text-stone-500"}`}>
+                {em}
+              </button>
+            );
+          })}
+        </div>
+        <input value={otros} onChange={(e) => setOtros(e.target.value)}
+          placeholder="y otros que no estén en la lista, separados por coma"
+          className={campo + " mt-1.5 font-mono text-[11px]"} />
+      </div>
+
+      <div className="flex gap-2">
+        <button disabled={!clave || yendo} onClick={guardar}
+          className="px-3 py-1.5 bg-emerald-700 text-white text-xs rounded hover:bg-emerald-800 disabled:opacity-30">
+          Guardar el aviso
+        </button>
+        <button disabled={!clave || yendo} onClick={() => onPrevia(clave, formato())}
+          className="px-3 py-1.5 border border-stone-300 text-xs rounded hover:bg-stone-50 disabled:opacity-30">
+          Ver el correo
+        </button>
+        <button disabled={!clave || yendo} onClick={mandar}
+          className="px-3 py-1.5 border border-amber-400 text-amber-800 text-xs rounded hover:bg-amber-50 disabled:opacity-30">
+          Mandarlo ahora
+        </button>
+      </div>
     </div>
   );
 }
