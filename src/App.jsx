@@ -55,7 +55,17 @@ function extraerJSON(txt) {
 // `__BUILD__` dice QUE build corre, pero es un numero que nadie reconoce de
 // memoria. Este rotulo dice QUE TRAE, y es lo que se mira de un vistazo para
 // saber si el despliegue ya entro. Se cambia a mano en cada entrega con nombre.
-const RELEASE = "CARGAR CONCENTRADO 1";
+const RELEASE = "BUZON DE SOLICITUDES";
+// Fecha del build en hora de Los Cabos, para el encabezado: «v 17-dic-2026 14:20».
+const verBuild = (() => {
+  try {
+    const d = new Date(String(__BUILD__).replace(" UTC", "Z").replace(" ", "T"));
+    if (isNaN(d)) return String(__BUILD__);
+    const f = d.toLocaleDateString("es-MX", { timeZone: "America/Mazatlan", day: "2-digit", month: "short", year: "numeric" }).replace(/\./g, "").replace(/ /g, "-");
+    const h = d.toLocaleTimeString("es-MX", { timeZone: "America/Mazatlan", hour: "2-digit", minute: "2-digit", hour12: false });
+    return `${f} ${h}`;
+  } catch (e) { return String(__BUILD__); }
+})();
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 const mx = (n) => (isFinite(n) ? n.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—");
@@ -2538,9 +2548,10 @@ function App({ perfil, correo }) {
               {/* Version viva + con que cuenta estas dentro. Lo segundo es
                   lo que nos falto media manana: la pestana de Usuarios depende
                   de la sesion, no del correo que uno cree traer. */}
-              <p className="text-[9px] font-mono text-emerald-300/70" title="Entrega, build desplegado y cuenta de la sesion">
-                <span className="text-amber-300 font-bold tracking-wider">{RELEASE}</span>
-                {" · v "}{__BUILD__}{correo ? ` · ${correo}` : " · sin sesion"}
+              {/* [17-dic-2026] Buzón #1 y #2 (Fran): «que abajo del logo diga solo la versión y
+                  la fecha». El nombre de la entrega y la cuenta pasan al tooltip. */}
+              <p className="text-[9px] font-mono text-emerald-300/70" title={`${RELEASE} · build ${__BUILD__}${correo ? ` · ${correo}` : " · sin sesion"}`}>
+                {"v "}{verBuild}
               </p>
             </div>
           </div>
