@@ -5,6 +5,7 @@ import Preguntar from "./Preguntar.jsx";
 import Usuarios from "./Usuarios.jsx";
 import Avisos from "./Avisos.jsx";
 import Buzon from "./Buzon.jsx";
+import Ayuda from "./Ayuda.jsx";
 import { bomPorHito, sinOrden } from "./mrp.js";
 import { leadDe, porqueLead, fechaPedido } from "./hitos.js";
 
@@ -55,7 +56,7 @@ function extraerJSON(txt) {
 // `__BUILD__` dice QUE build corre, pero es un numero que nadie reconoce de
 // memoria. Este rotulo dice QUE TRAE, y es lo que se mira de un vistazo para
 // saber si el despliegue ya entro. Se cambia a mano en cada entrega con nombre.
-const RELEASE = "BOTON REPORTAR";
+const RELEASE = "AYUDA POR PESTAÑA";
 // Fecha del build en hora de Los Cabos, para el encabezado: «v 17-dic-2026 14:20».
 const verBuild = (() => {
   try {
@@ -2412,7 +2413,8 @@ function App({ perfil, correo }) {
   // es el candado de las CUENTAS, y quien administra cuentas no es
   // necesariamente quien decide a quien le llegan los correos de material.
   const puedeVer = (k) =>
-    k === "usuarios" ? !!perfil?.admin_accesos
+    k === "ayuda" ? true  // [23-dic-2026] la ayuda la ve todo el mundo
+      : k === "usuarios" ? !!perfil?.admin_accesos
       : k === "avisos" ? ["direccion", "administracion"].includes(perfil?.role)
       : !pestanasDelRol || pestanasDelRol.includes(k);
   // Si `vista` quedara en una pantalla no permitida (un estado viejo, un
@@ -2576,7 +2578,7 @@ function App({ perfil, correo }) {
           <Preguntar />
 
           <nav className="flex flex-wrap items-center justify-end gap-1 w-full sm:w-auto">
-            {[["proyectos", "Proyectos", 0], ["articulos", "Costos", pendientes], ["importaciones", "Importaciones", 0], ["tesoreria", "Tesorería", 0], ["flujo", "Flujo", 0], ["inventario", "Inventario", 0], ["mrp", "MRP", 0], ["limpieza", "Limpieza", 0], ["mas", "Más", 0],
+            {[["proyectos", "Proyectos", 0], ["articulos", "Costos", pendientes], ["importaciones", "Importaciones", 0], ["tesoreria", "Tesorería", 0], ["flujo", "Flujo", 0], ["inventario", "Inventario", 0], ["mrp", "MRP", 0], ["limpieza", "Limpieza", 0], ["mas", "Más", 0], ["ayuda", "Ayuda", 0],
               // La pestana solo aparece para quien administra accesos. Esconderla
               // es comodidad, no permiso: quien impide es la Edge Function.
               // Igual que Usuarios: esconderla es comodidad, no permiso.
@@ -2630,6 +2632,7 @@ function App({ perfil, correo }) {
         {vistaSegura === "limpieza" && <LimpiezaSO setAviso={setAviso} />}
         {vistaSegura === "usuarios" && perfil?.admin_accesos && <Usuarios setAviso={setAviso} />}
         {vistaSegura === "avisos" && puedeVer("avisos") && <Avisos setAviso={setAviso} />}
+        {vistaSegura === "ayuda" && <Ayuda puedeVer={puedeVer} />}
         {vistaSegura === "mas" && <Mas {...{ catalogo, fletes, pedimentos, cuentas, operaciones, tcFix, perfil, saveCatalogo, saveFletes, savePedimentos, saveCuentas, saveOperaciones, saveTcFix, setAviso }} />}
       </main>
     </div>

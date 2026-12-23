@@ -388,3 +388,5 @@ Una línea por cambio: **fecha · qué cambió · POR QUÉ**. El por qué es lo 
 - **2026-12-23** · Buzón: aviso inmediato. Trigger `buzon_nueva` (after insert, pg_net) → `buzon-avisar` con `{id, nueva:true}` → send-mail evento `buzon_nueva` (lista en `mail_destinatarios` de Quote Creator; hoy Fran). Solo manda si sigue «nueva», tiene menos de 30 min y `aviso_nueva_at` vacío. El screenshot va como liga firmada de 30 días.
 
 - **2026-12-23** · El botón del buzón se llama «Reportar» (antes «Ayuda»), igual que en las otras seis apps. El correo de «hecha» también dice «Reportar».
+
+- **2026-12-23** · **Pestaña Ayuda** (`src/Ayuda.jsx`): para qué sirve cada pestaña, los pasos en el orden real del trabajo y los «Ojo» donde se tropieza la gente; más un bloque de lo que está en todas las pantallas (Preguntar, Reportar, Recargar). La ven todos, pero cada quien solo ve las secciones de las pestañas que puede abrir (`puedeVer`). Escrita leyendo el código de cada pantalla: si cambias una pantalla, cambia su texto en `SECCIONES` en el mismo commit. Versión «AYUDA POR PESTAÑA».
