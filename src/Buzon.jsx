@@ -14,7 +14,10 @@ export default function Buzon({ className = "" }) {
   const [titulo, setTitulo] = useState("");
   const [descripcion, setDescripcion] = useState("");
   const [quien, setQuien] = useState(() => { try { return localStorage.getItem("buzon_quien") || ""; } catch (e) { return ""; } });
+  const [correo, setCorreo] = useState(() => { try { return localStorage.getItem("buzon_correo") || ""; } catch (e) { return ""; } });
   const [tipo, setTipo] = useState("problema");
+  const [vistaTab, setVistaTab] = useState("nueva");
+  const [mias, setMias] = useState(null);
   const [archivo, setArchivo] = useState(null);
   const [vista, setVista] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -37,11 +40,26 @@ export default function Buzon({ className = "" }) {
     return () => window.removeEventListener("paste", onPaste);
   }, [abierto]);
 
+  // Prellena el correo con el de la sesión si la persona no ha puesto otro.
+  useEffect(() => {
+    if (!abierto || correo) return;
+    supabase.auth.getUser().then(({ data }) => { const e = data?.user?.email; if (e) setCorreo(e); }).catch(() => {});
+  }, [abierto]);
+
+  // «Mis solicitudes»: las que mandó esta cuenta, con su estado y la respuesta.
+  const cargarMias = async () => {
+    setMias(null);
+    const r = await supabase.from("buzon_solicitudes").select("id,created_at,tipo,titulo,estado,respuesta,quien").order("id", { ascending: false }).limit(50);
+    setMias(r.error ? { error: r.error.message } : (r.data || []));
+  };
+  useEffect(() => { if (abierto && vistaTab === "mias") cargarMias(); }, [abierto, vistaTab]);
+
   const limpiar = () => { setTitulo(""); setDescripcion(""); setArchivo(null); setTipo("problema"); };
 
   const enviar = async () => {
     setMsg(null);
     if (!titulo.trim() || !descripcion.trim() || !quien.trim()) { setMsg({ t: "err", m: "Pon tu nombre, un título y la descripción." }); return; }
+    if (correo.trim() && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(correo.trim())) { setMsg({ t: "err", m: "Revisa tu correo." }); return; }
     if (archivo && archivo.size > MAX_MB * 1024 * 1024) { setMsg({ t: "err", m: `La imagen pesa más de ${MAX_MB} MB.` }); return; }
     setEnviando(true);
     try {
@@ -57,12 +75,12 @@ export default function Buzon({ className = "" }) {
       }
       const ins = await supabase.from("buzon_solicitudes").insert({
         app: APP, tipo, titulo: titulo.trim(), descripcion: descripcion.trim(), quien: quien.trim(),
-        email, screenshot, pantalla: window.location.pathname + window.location.hash,
+        email, correo_aviso: correo.trim().toLowerCase() || null, screenshot, pantalla: window.location.pathname + window.location.hash,
       });
       if (ins.error) throw new Error(ins.error.message);
-      try { localStorage.setItem("buzon_quien", quien.trim()); } catch (e) { /* sin storage */ }
+      try { localStorage.setItem("buzon_quien", quien.trim()); localStorage.setItem("buzon_correo", correo.trim()); } catch (e) { /* sin storage */ }
       limpiar();
-      setMsg({ t: "ok", m: "¡Gracias! Quedó registrado. Lo revisamos y te avisamos." });
+      setMsg({ t: "ok", m: "¡Gracias! Quedó registrado. Cuando quede hecho te llega un correo, y lo ves en «Mis solicitudes»." });
     } catch (e) {
       setMsg({ t: "err", m: e.message || String(e) });
     }
@@ -83,6 +101,31 @@ export default function Buzon({ className = "" }) {
               <h2 className="text-base font-semibold">¿Encontraste un problema o tienes una sugerencia?</h2>
               <button onClick={() => setAbierto(false)} className="text-stone-400 hover:text-stone-700 text-lg leading-none" aria-label="Cerrar">×</button>
             </div>
+            <div className="mt-3 flex gap-1 border-b border-stone-200 text-xs">
+              {[["nueva", "Nueva solicitud"], ["mias", "Mis solicitudes"]].map(([v, l]) => (
+                <button key={v} onClick={() => setVistaTab(v)}
+                  className={"px-3 py-1.5 -mb-px border-b-2 " + (vistaTab === v ? "border-emerald-700 text-emerald-800 font-semibold" : "border-transparent text-stone-500")}>{l}</button>
+              ))}
+            </div>
+            {vistaTab === "mias" ? (
+              <div className="mt-3 text-sm">
+                {mias === null && <p className="text-xs text-stone-500">Cargando…</p>}
+                {mias && mias.error && <p className="text-xs text-red-700">{mias.error}</p>}
+                {Array.isArray(mias) && mias.length === 0 && <p className="text-xs text-stone-500">Todavía no has mandado ninguna.</p>}
+                {Array.isArray(mias) && mias.map((m) => (
+                  <div key={m.id} className="py-2 border-b border-stone-100">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">#{m.id} · {m.titulo}</span>
+                      <span className={"text-[10px] px-2 py-0.5 rounded-full " + ({ nueva: "bg-stone-100 text-stone-600", en_revision: "bg-amber-100 text-amber-800", hecha: "bg-emerald-100 text-emerald-800", descartada: "bg-red-50 text-red-700" }[m.estado] || "bg-stone-100")}>
+                        {({ nueva: "Recibida", en_revision: "En revisión", hecha: "Hecha", descartada: "Descartada" }[m.estado] || m.estado)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-stone-500">{new Date(m.created_at).toLocaleDateString("es-MX")} · {m.quien} · {m.tipo === "mejora" ? "Mejora" : "Falla"}</p>
+                    {m.respuesta && <p className="text-xs text-emerald-800 mt-1">{m.respuesta}</p>}
+                  </div>
+                ))}
+              </div>
+            ) : (<>
             <p className="text-xs text-stone-500 mt-1">Pon un título, explica qué pasó o qué quisieras mejorar, y sube un screenshot. También puedes pegarlo con Ctrl+V.</p>
             <div className="mt-4 space-y-3 text-sm">
               <div className="flex gap-2">
@@ -94,6 +137,11 @@ export default function Buzon({ className = "" }) {
               <label className="block">
                 <span className="text-xs text-stone-500">¿Quién eres?</span>
                 <input value={quien} onChange={(e) => setQuien(e.target.value)} placeholder="Tu nombre"
+                  className="mt-1 w-full rounded border border-stone-300 px-3 py-2" />
+              </label>
+              <label className="block">
+                <span className="text-xs text-stone-500">Tu correo (para avisarte cuando quede)</span>
+                <input value={correo} onChange={(e) => setCorreo(e.target.value)} type="email" placeholder="tu@innovacionsolar.com"
                   className="mt-1 w-full rounded border border-stone-300 px-3 py-2" />
               </label>
               <label className="block">
@@ -118,6 +166,7 @@ export default function Buzon({ className = "" }) {
                 <button onClick={enviar} disabled={enviando} className="px-4 py-2 rounded bg-emerald-700 text-white text-sm disabled:opacity-60">{enviando ? "Subiendo…" : "Subir"}</button>
               </div>
             </div>
+            </>)}
           </div>
         </div>
       )}

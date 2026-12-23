@@ -31,3 +31,22 @@ on conflict (id) do nothing;
 drop policy if exists buzon_subir on storage.objects;
 create policy buzon_subir on storage.objects for insert to authenticated
   with check (bucket_id = 'buzon');
+
+-- [17-dic-2026] Aviso a quien pidió cuando su solicitud queda «hecha».
+alter table public.buzon_solicitudes add column if not exists correo_aviso text;
+alter table public.buzon_solicitudes add column if not exists avisado_at timestamptz;
+create extension if not exists pg_net;
+create or replace function public.buzon_avisar() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.estado = 'hecha' and old.estado is distinct from 'hecha' and new.avisado_at is null then
+    perform net.http_post(
+      url := 'https://gkoibrjhlqmuiuedrtaz.supabase.co/functions/v1/buzon-avisar',
+      body := jsonb_build_object('id', new.id),
+      headers := '{"Content-Type":"application/json"}'::jsonb);
+  end if;
+  return new;
+end $$;
+drop trigger if exists buzon_avisar on public.buzon_solicitudes;
+create trigger buzon_avisar after update of estado on public.buzon_solicitudes
+  for each row execute function public.buzon_avisar();

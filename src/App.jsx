@@ -95,8 +95,24 @@ const ctaMonedaDe = (r) => (/d[oó]lar|usd/i.test(r?.cuenta || "") ? "USD"
    tcK = contrato MXN / (totalOV - contrato USD) — en la 4B, 492,993.36 / 26,648 = 18.50. Con el,
    el contratado combinado es EXACTO la OV y no se mueve con el dolar. Solo si la OV no lo permite
    (sin total, o menor que la parte USD) se cae al TC de hoy, y se dice. */
-function contratoSeparado(datos, pagosOV, tc, totalOV) {
-  const cs = datos?.contratoSep;
+/* [18-dic-2026] El contrato separado también viene de Books: campos de la OV «Contrato USD»
+   (cf_contrato_usd) y «Contrato MXN» (cf_contrato_mxn), que llena Quote Creator al confirmar o se
+   capturan a mano en Books. Fran: «si el contrato viene así, lo debe de jalar». Lo capturado en
+   AdminApp (datos.contratoSep, aunque sea apagado) manda sobre Books. */
+function sepDeOV(so) {
+  if (!so) return null;
+  const de = (k) => {
+    if (so[k + "_unformatted"] != null) return +so[k + "_unformatted"] || 0;
+    if (so[k] != null && so[k] !== "") return +so[k] || 0;
+    const c = (so.custom_fields || []).find((f) => f.api_name === k || f.placeholder === k);
+    return c ? (+c.value || 0) : 0;
+  };
+  const usd = de("cf_contrato_usd"), mxn = de("cf_contrato_mxn");
+  return (usd > 0 || mxn > 0) ? { on: true, usd, mxn, deBooks: true } : null;
+}
+function sepEf(datos, so) { return datos?.contratoSep ?? sepDeOV(so); }
+function contratoSeparado(datos, pagosOV, tc, totalOV, so) {
+  const cs = sepEf(datos, so);
   if (!cs?.on) return null;
   const cUSD = +cs.usd || 0, cMXN = +cs.mxn || 0;
   const resto = (+totalOV || 0) - cUSD;
@@ -3165,7 +3181,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
         page++;
       }
       // guarda solo los campos que la lista necesita (para no inflar el cache)
-      const slim = all.map((s) => ({ salesorder_id: s.salesorder_id, salesorder_number: s.salesorder_number, reference_number: s.reference_number, customer_name: s.customer_name, company_name: s.company_name, date: s.date, total: s.total, bcy_total: s.bcy_total, currency_code: s.currency_code, balance: s.balance, paid_status: s.paid_status, order_status: s.order_status, invoiced_status: s.invoiced_status, source: s.source }));
+      const slim = all.map((s) => ({ salesorder_id: s.salesorder_id, salesorder_number: s.salesorder_number, reference_number: s.reference_number, customer_name: s.customer_name, company_name: s.company_name, date: s.date, total: s.total, bcy_total: s.bcy_total, currency_code: s.currency_code, balance: s.balance, paid_status: s.paid_status, order_status: s.order_status, invoiced_status: s.invoiced_status, source: s.source, cf_contrato_usd: s.cf_contrato_usd, cf_contrato_mxn: s.cf_contrato_mxn }));
       // Facturas: el saldo REAL se paga contra la factura, no contra la OV. Las jalamos
       // en bloque y las agrupamos por número de OV (la factura trae reference_number = "SO-00279").
       let allInv = [], pi = 1, moreI = true;
@@ -3561,7 +3577,7 @@ function Proyectos({ proyData, saveProyData, setAviso, catalogo, tcFix, irOV, se
   // [17-dic-2026] Contratos separados USD + MXN: ver contratoSeparado(). Se lee tcFix y no `tc`
   // porque `tc` se declara mas abajo y estas funciones se llaman antes.
   const sepDe = (s) => contratoSeparado(proyData[s.salesorder_id], pagos[s.salesorder_number], +tcFix || 0,
-    contratados[s.salesorder_number] !== undefined ? contratados[s.salesorder_number] : (+s.total || 0) * ivaF(s));
+    contratados[s.salesorder_number] !== undefined ? contratados[s.salesorder_number] : (+s.total || 0) * ivaF(s), s);
   const curOf = (s) => { if (sepDe(s)) return "USD"; const f = facOf(s); return f ? f.cur : String(s.currency_code || "MXN").toUpperCase(); };
   // Postventa: el cliente literal "POSTVENTA" cubre 121 de 123 casos; los otros
   // dos se le facturaron al cliente real pero traen POSTVENTA en el nombre.
@@ -4735,7 +4751,8 @@ function ProyectoDetalle({ soId, proyData, saveProyData, setAviso, onBack, catal
   // Total con IVA: si el usuario capturó monto, +16%. Si es cerrado sin captura, el total EXACTO de la OV (Zoho).
   const conIva0 = manual ? contratadoBase * 1.16 : (cerrado ? (+so.total || baseAuto * 1.16) : contratadoBase * 1.16);
   // [17-dic-2026] Contratos separados: el contratado es USD + MXN al TC del dia. Ver contratoSeparado().
-  const sep = contratoSeparado(datos, pagosOV, +tcFix || 0, conIva0);
+  const sep = contratoSeparado(datos, pagosOV, +tcFix || 0, conIva0, so);
+  const csEf = sepEf(datos, so);   // [18-dic-2026] lo capturado aquí, o lo que trae la OV de Books
   const conIva = sep ? sep.totalEq : conIva0;
   // Cotejo contra el valor de contrato/cotización que capture el usuario
   const contratoRef = datos.contratoRef != null && datos.contratoRef !== "" ? +datos.contratoRef : null;
@@ -5215,20 +5232,23 @@ ${porPagar >= 0
         {/* [17-dic-2026] Contratos separados USD + MXN */}
         <div className="px-4 pb-3">
           <label className="inline-flex items-start gap-2 cursor-pointer">
-            <input type="checkbox" className="mt-0.5" checked={!!datos.contratoSep?.on}
-                   onChange={(e) => setDatos({ contratoSep: { ...(datos.contratoSep || {}), on: e.target.checked } })} />
+            <input type="checkbox" className="mt-0.5" checked={!!csEf?.on}
+                   onChange={(e) => setDatos({ contratoSep: { ...(csEf || {}), deBooks: undefined, on: e.target.checked } })} />
             <span className="text-[11px] text-stone-600 leading-snug">
               <b>Contratos separados: una parte en USD y otra en MXN.</b> Por ejemplo equipos en dólares y mano de obra
               en pesos (Chileno GV). Cada moneda se mide contra su contrato: los pagos que entraron a cuentas en
               pesos cuentan como pesos, aunque Zoho los haya aplicado a la factura en dólares.
             </span>
           </label>
-          {datos.contratoSep?.on && (
+          {csEf?.on && csEf.deBooks && (
+            <p className="mt-1 text-[10px] text-sky-700">Tomado de la orden de venta en Books (campos Contrato USD / Contrato MXN). Si lo cambias aquí, manda lo de aquí.</p>
+          )}
+          {csEf?.on && (
             <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
               <Field l="Contrato USD (con IVA)"><input type="number" step="0.01" className={inp + " font-mono"} placeholder="equipos"
-                value={datos.contratoSep?.usd ?? ""} onChange={(e) => setDatos({ contratoSep: { ...datos.contratoSep, usd: e.target.value === "" ? "" : +e.target.value } })} /></Field>
+                value={csEf?.usd ?? ""} onChange={(e) => setDatos({ contratoSep: { ...csEf, deBooks: undefined, usd: e.target.value === "" ? "" : +e.target.value } })} /></Field>
               <Field l="Contrato MXN (con IVA)"><input type="number" step="0.01" className={inp + " font-mono"} placeholder="mano de obra"
-                value={datos.contratoSep?.mxn ?? ""} onChange={(e) => setDatos({ contratoSep: { ...datos.contratoSep, mxn: e.target.value === "" ? "" : +e.target.value } })} /></Field>
+                value={csEf?.mxn ?? ""} onChange={(e) => setDatos({ contratoSep: { ...csEf, deBooks: undefined, mxn: e.target.value === "" ? "" : +e.target.value } })} /></Field>
               {sep && (
                 <div className="md:col-span-2 text-[11px] font-mono leading-relaxed">
                   <div>USD · contratado ${mx0(sep.cUSD)} · cobrado ${mx0(sep.cobUSD)} · <b className={sep.saldoUSD > 0.5 ? "text-amber-700" : "text-emerald-700"}>por cobrar ${mx0(sep.saldoUSD)}</b></div>
@@ -5413,7 +5433,7 @@ ${porPagar >= 0
           <div><Lbl>Monto</Lbl><input type="number" step="0.01" className={inp + " font-mono"} value={nuevoPago.monto} onChange={(e) => setNuevoPago({ ...nuevoPago, monto: e.target.value })} /></div>
           <div><Lbl>Forma</Lbl><input className={inp} value={nuevoPago.forma} onChange={(e) => setNuevoPago({ ...nuevoPago, forma: e.target.value })} /></div>
           <div><Lbl>Referencia</Lbl><input className={inp} value={nuevoPago.ref} onChange={(e) => setNuevoPago({ ...nuevoPago, ref: e.target.value })} /></div>
-          {datos.contratoSep?.on && (
+          {csEf?.on && (
             <div><Lbl>Moneda</Lbl><select className={inp} value={nuevoPago.moneda || "USD"} onChange={(e) => setNuevoPago({ ...nuevoPago, moneda: e.target.value })}>
               <option value="USD">USD</option><option value="MXN">MXN</option></select></div>
           )}
