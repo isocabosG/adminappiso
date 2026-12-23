@@ -109,7 +109,7 @@ Deno.serve(async (req) => {
           ["Lo que se hizo", txt(s.respuesta, 600) || "Listo"],
           ["Folio", `#${s.id}`],
         ] },
-        { tipo: "texto", texto: "Si algo no quedó como esperabas, mándalo otra vez desde el botón «Ayuda» de la app." },
+        { tipo: "texto", texto: "Si algo no quedó como esperabas, mándalo otra vez desde el botón «Reportar» de la app." },
       ],
     };
     const m = await fetch(SEND_MAIL, {

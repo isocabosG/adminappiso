@@ -92,7 +92,7 @@ export default function Buzon({ className = "" }) {
       <button onClick={() => { setAbierto(true); setMsg(null); }} title="¿Encontraste un problema o tienes una sugerencia?"
         className={className || "ml-1.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/30 text-emerald-50 text-xs font-medium hover:bg-white/15 transition-colors"}>
         <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
-        Ayuda
+        Reportar
       </button>
       {abierto && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3" onClick={() => !enviando && setAbierto(false)}>
