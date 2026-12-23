@@ -44,6 +44,54 @@ Deno.serve(async (req) => {
     const r = await fetch(`${SB}/rest/v1/buzon_solicitudes?id=eq.${id}&select=*`, { headers: H });
     const s = (await r.json())?.[0];
     if (!s) return json({ ok: false, error: "no existe" }, 404);
+
+    /* [23-dic-2026] AVISO DE SOLICITUD NUEVA. Fran: «debería llegar cada vez que envían una».
+       Lo dispara el trigger buzon_nueva (after insert) con {id, nueva:true}. Como la función
+       no pide JWT, no se confía en el cuerpo: solo manda si el renglón sigue «nueva», se creó
+       hace menos de 30 min y no se ha avisado (`aviso_nueva_at`). Va a la lista `buzon_nueva`
+       de send-mail (hoy Fran). El screenshot va como liga firmada de 30 días. */
+    if (q?.nueva === true) {
+      const edadMin = (Date.now() - new Date(s.created_at).getTime()) / 60000;
+      if (s.estado !== "nueva" || s.aviso_nueva_at || edadMin > 30) return json({ ok: true, omitido: true });
+      const APPN = NOMBRES[s.app] || s.app || "una app";
+      let liga = "";
+      if (s.screenshot) {
+        const f = await fetch(`${SB}/storage/v1/object/sign/buzon/${s.screenshot}`, {
+          method: "POST", headers: H, body: JSON.stringify({ expiresIn: 60 * 60 * 24 * 30 }),
+        });
+        const j = await f.json().catch(() => ({}));
+        if (j?.signedURL) liga = `${SB}/storage/v1${j.signedURL}`;
+      }
+      const datos = {
+        titulo: s.tipo === "mejora" ? "Sugerencia nueva en el buzón" : "Falla reportada en el buzón",
+        subtitulo: `${APPN} · ${txt(s.titulo, 120)}`,
+        secciones: [
+          { filas: [
+            ["App", APPN],
+            ["Quién", `${txt(s.quien, 60)}${s.email ? " (" + txt(s.email, 80) + ")" : ""}`],
+            ["Tipo", s.tipo === "mejora" ? "Mejora" : "Falla"],
+            ["Título", txt(s.titulo, 140)],
+            ["Pantalla", txt(s.pantalla, 200)],
+            ["Folio", `#${s.id}`],
+          ] },
+          { tipo: "texto", texto: txt(s.descripcion, 3000) },
+          ...(liga ? [{ tipo: "texto", texto: `Screenshot (liga válida 30 días):\n${liga}` }] : []),
+          { tipo: "texto", texto: "La revisión diaria de las 15:41 la incluye con una propuesta de qué hacer." },
+        ],
+      };
+      const m = await fetch(SEND_MAIL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-iso-key": LLAVE },
+        body: JSON.stringify({ evento: "buzon_nueva", app: "adminapp", datos }),
+      });
+      const resp = await m.json().catch(() => ({}));
+      if (!resp?.ok) return json({ ok: false, error: `El correo no salió: ${txt(resp?.error || m.status, 200)}` }, 502);
+      await fetch(`${SB}/rest/v1/buzon_solicitudes?id=eq.${id}`, {
+        method: "PATCH", headers: H, body: JSON.stringify({ aviso_nueva_at: new Date().toISOString() }),
+      });
+      return json({ ok: true, enviado: true, nueva: true, to: resp.to });
+    }
+
     if (s.estado !== "hecha" || s.avisado_at) return json({ ok: true, omitido: true });
 
     const para = [s.correo_aviso, s.email].map((x) => String(x ?? "").trim().toLowerCase()).find((x) => MAIL_RE.test(x));

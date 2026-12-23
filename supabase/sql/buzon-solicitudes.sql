@@ -50,3 +50,18 @@ end $$;
 drop trigger if exists buzon_avisar on public.buzon_solicitudes;
 create trigger buzon_avisar after update of estado on public.buzon_solicitudes
   for each row execute function public.buzon_avisar();
+
+-- [23-dic-2026] Aviso a Fran en cuanto entra una solicitud (de cualquier app).
+alter table public.buzon_solicitudes add column if not exists aviso_nueva_at timestamptz;
+create or replace function public.buzon_nueva() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  perform net.http_post(
+    url := 'https://gkoibrjhlqmuiuedrtaz.supabase.co/functions/v1/buzon-avisar',
+    body := jsonb_build_object('id', new.id, 'nueva', true),
+    headers := '{"Content-Type":"application/json"}'::jsonb);
+  return new;
+end $$;
+drop trigger if exists buzon_nueva on public.buzon_solicitudes;
+create trigger buzon_nueva after insert on public.buzon_solicitudes
+  for each row execute function public.buzon_nueva();
