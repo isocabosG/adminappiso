@@ -23,6 +23,7 @@ const ORIGENES: Record<string, string> = {
   leeblsvqoyaitqlmxwxh: "quotecreator",
   mgesxpjtxrbjdhkmhgod: "servicio",
   gjujgckrpnpfmpzryxua: "hr",
+  lpjtnctihzkqbixswjmw: "warehouse",
 };
 const CORS = {
   "Access-Control-Allow-Origin": "*",

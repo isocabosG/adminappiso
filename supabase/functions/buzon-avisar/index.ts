@@ -23,7 +23,7 @@ const SEND_MAIL = "https://leeblsvqoyaitqlmxwxh.supabase.co/functions/v1/send-ma
 // [22-dic-2026] El buzón ya recibe de todas las apps (función buzon-recibir): el nombre sale del renglón.
 const NOMBRES: Record<string, string> = {
   adminapp: "AdminApp", engineering: "ISO Engineering", "is-pmt": "IS-PMT",
-  quotecreator: "Quote Creator", servicio: "ISO Service", hr: "ISO HR",
+  quotecreator: "Quote Creator", servicio: "ISO Service", hr: "ISO HR", warehouse: "ISO Warehouse",
 };
 const json = (b: unknown, s = 200) =>
   new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
