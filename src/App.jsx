@@ -55,7 +55,7 @@ function extraerJSON(txt) {
 // `__BUILD__` dice QUE build corre, pero es un numero que nadie reconoce de
 // memoria. Este rotulo dice QUE TRAE, y es lo que se mira de un vistazo para
 // saber si el despliegue ya entro. Se cambia a mano en cada entrega con nombre.
-const RELEASE = "BUZON DE SOLICITUDES";
+const RELEASE = "BOTON REPORTAR";
 // Fecha del build en hora de Los Cabos, para el encabezado: «v 17-dic-2026 14:20».
 const verBuild = (() => {
   try {
